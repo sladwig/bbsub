@@ -11,14 +11,14 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # no bb on the runner: the launcher fetches it, which is tested too
       - run: bin/bbsub test
 
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Windows end to end
         shell: powershell
         run: .\test\windows.ps1

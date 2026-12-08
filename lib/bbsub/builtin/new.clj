@@ -49,7 +49,7 @@ echo \"{cmd}: $*\"
 ;; a mount is an .edn file; its comment header works like any command's
 (def mount-template
   ";; Summary: TODO what the {tool} tool is for
-{:repo \"{repo}\"}
+{:repo {repo}}
 ")
 
 (defn rel [f] (str (fs/relativize (sub/root) f)))
@@ -87,7 +87,7 @@ echo \"{cmd}: $*\"
     (spit (str file) (-> (cond repo mount-template sh? sh-template :else clj-template)
                          (str/replace "{cmd}" cmd)
                          (str/replace "{tool}" n)
-                         (str/replace "{repo}" (str repo))))
+                         (str/replace "{repo}" (pr-str (str repo)))))   ; escapes Windows backslashes
     (when sh? (sub/make-executable! file))
     (println "created" (rel file))
     (println "try:   " (sub/invocation words) (cond repo "" sh? "hi" :else "hi --dry-run"))))

@@ -87,7 +87,9 @@ once. Conventions: " repo "/blob/v" version "/CONVENTIONS.md
              (concat (sub/launch-argv (sub/tool-bin target n)) ["vendor"])))
     (println (str (if project? "added " "created ") "bin/" n " in " target
                   (when (:sha256 pinned) (str " (bbsub " (:version pinned) ")")) "\n"
-                  (when-not project? (str "\n  cd " (fs/relativize (fs/cwd) target)))
+                  (when-not project?
+                    ;; no relative path between drives on Windows
+                    (str "\n  cd " (try (fs/relativize (fs/cwd) target) (catch Exception _ target))))
                   "\n  bin/" n "                    # list commands"
                   "\n  bin/" n " new <command>      # add one"
                   "\n  eval \"$(bin/" n " shell)\"    # PATH + completion"
