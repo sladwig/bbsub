@@ -8,7 +8,9 @@
 # Private repo? With the GitHub CLI logged in (gh auth login):
 #   gh api repos/{slug}/contents/install.ps1 -H 'Accept: application/vnd.github.raw' | iex
 & {
-  $ErrorActionPreference = 'Stop'
+  # No global 'Stop': git and the tool write progress to stderr, which Windows
+  # PowerShell turns into errors when output is redirected. Exit codes are
+  # checked instead.
   $tool = '{name}'
   $repo = if ($env:INSTALL_REPO) { $env:INSTALL_REPO } else { '{repo}' }
   $dir  = if ($args.Count) { $args[0] } else { $tool }
@@ -31,7 +33,7 @@
     git clone $url $dir; Need ($LASTEXITCODE -eq 0) "couldn't clone $url"
   }
 
-  $bin = Join-Path (Resolve-Path $dir).Path "bin\$tool.cmd"
+  $bin = Join-Path (Resolve-Path $dir -ErrorAction Stop).Path "bin\$tool.cmd"
   & $bin help setup *> $null
   if ($LASTEXITCODE -eq 0) {
     & $bin setup

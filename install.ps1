@@ -5,7 +5,8 @@
 # Without a name (irm ... | iex) it clones bbsub itself into .\bbsub to play
 # with. Babashka is fetched on first run if it isn't installed.
 & {
-  $ErrorActionPreference = 'Stop'
+  # No global 'Stop': git writes progress to stderr, which Windows PowerShell
+  # turns into errors when output is redirected. Exit codes are checked instead.
   $ProgressPreference = 'SilentlyContinue'
   $repo = if ($env:BBSUB_REPO) { $env:BBSUB_REPO } else { 'https://github.com/sladwig/bbsub' }
   $ref  = if ($env:BBSUB_REF) { $env:BBSUB_REF } else { 'main' }
@@ -16,8 +17,9 @@
       if ($LASTEXITCODE) { throw "bbsub: couldn't clone $repo" }
     } else {
       $zip = "$into.zip"
-      Invoke-WebRequest -UseBasicParsing "$repo/archive/refs/heads/$ref.zip" -OutFile $zip
-      Expand-Archive $zip "$into.x"; Move-Item (Get-ChildItem "$into.x")[0].FullName $into
+      Invoke-WebRequest -UseBasicParsing "$repo/archive/refs/heads/$ref.zip" -OutFile $zip -ErrorAction Stop
+      Expand-Archive $zip "$into.x" -ErrorAction Stop
+      Move-Item (Get-ChildItem "$into.x")[0].FullName $into -ErrorAction Stop
       Remove-Item -Recurse -Force $zip, "$into.x"
     }
   }
