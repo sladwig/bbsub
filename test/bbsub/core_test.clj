@@ -90,7 +90,7 @@
   (is (= (fs/normalize (fs/path *root* ".." "ws")) (sub/workspace)) "bb.edn :bbsub/workspace, relative to the tool"))
 
 (deftest complete-test
-  (is (= ["a" "g" "m" "commands" "help" "new" "shell" "upgrade" "vendor"] (sub/complete [])) "commands, then built-ins")
+  (is (= ["a" "g" "m" "commands" "help" "new" "shell" "skill" "upgrade" "vendor"] (sub/complete [])) "commands, then built-ins")
   (is (= ["b" "sh"] (sub/complete ["g"])))
   (is (= ["one" "two"] (sub/complete ["a"])))
   (is (nil? (sub/complete ["g" "b"])) "no opinion: the shell completes files")
@@ -129,7 +129,7 @@
       (testing "a tool with no script/ lists the built-ins"
         (let [out (:out (t))]
           (is (str/includes? out "no commands yet"))
-          (is (str/includes? out "Built-in: commands  help  new  shell  upgrade  vendor"))))
+          (is (str/includes? out "Built-in: commands  help  new  shell  skill  upgrade  vendor"))))
       (testing "new writes a working command, group README included"
         (is (zero? (:exit (t "new" "db" "backup"))))
         (is (fs/exists? (fs/path dir "script/db/README.md")))
@@ -157,6 +157,35 @@
       (testing "shell setup names the tool"
         (fs/delete (fs/path dir "script/shell.clj"))
         (is (str/includes? (:out (t "shell" "zsh")) "compdef _t t"))))))
+
+(deftest skill-test
+  (fs/with-temp-dir [dir {}]
+    (let [t      (tool! dir "acme-ops")
+          md     (fs/path dir ".agents" "skills" "acme-ops" "SKILL.md")
+          claude (fs/path dir ".claude" "skills" "acme-ops")]
+      (testing "writes an agentskills.io SKILL.md and links it for Claude Code"
+        (is (zero? (:exit (t "skill"))))
+        (let [text (slurp (str md))
+              [_ front] (re-find #"(?s)^---\n(.*?)\n---\n" text)
+              name (second (re-find #"(?m)^name: (.*)$" front))
+              desc (second (re-find #"(?m)^description: (.*)$" front))]
+          (is (= "acme-ops" name (str (fs/file-name (fs/parent md)))) "name matches its dir")
+          (is (re-matches #"[a-z0-9]+(-[a-z0-9]+)*" name))
+          (is (<= 1 (count desc) 1024))
+          (is (str/includes? text "bin/acme-ops help <command...>"))
+          (is (str/includes? text "script/<group>/<name>.clj"))
+          (is (not (re-find #"\{(tool|skill|cmds|version|repo)\}" text)) "no placeholders left"))
+        (is (fs/sym-link? claude))
+        (is (= (slurp (str md)) (slurp (str (fs/path claude "SKILL.md"))))))
+      (testing "running it again refreshes, and keeps a hand-edited skill"
+        (is (zero? (:exit (t "skill"))))
+        (spit (str md) "---\nname: acme-ops\ndescription: mine\n---\nmine\n")
+        (is (str/includes? (:out (t "skill")) "kept"))
+        (is (str/ends-with? (slurp (str md)) "mine\n")))
+      (testing "--remove takes both out"
+        (is (zero? (:exit (t "skill" "--remove"))))
+        (is (not (fs/exists? (fs/path dir ".agents"))))
+        (is (not (fs/exists? (fs/path dir ".claude"))))))))
 
 (deftest init-test
   ;; only bbsub itself has `init`
@@ -276,6 +305,11 @@
       (testing "--status changes nothing"
         (is (str/includes? (:out (t "s" "--status")) "· make  pending"))
         (is (not (fs/exists? f))))
+      (testing "--check exits 1 while a step is pending"
+        (let [r (t "s" "--check")]
+          (is (= 1 (:exit r)))
+          (is (str/includes? (:out r) "1 of 3 steps not done")))
+        (is (not (fs/exists? f))))
       (testing "runs what isn't done, skips what doesn't apply"
         (let [out (:out (t "s"))]
           (is (str/includes? out "→ make"))
@@ -284,6 +318,10 @@
         (is (fs/exists? f)))
       (testing "a second run skips it"
         (is (not (str/includes? (:out (t "s")) "→ make"))))
+      (testing "--check exits 0 once everything is done"
+        (let [r (t "s" "--check")]
+          (is (zero? (:exit r)))
+          (is (str/includes? (:out r) "Nothing to do."))))
       (testing "a failing step stops the run, says how to resume, exits 1"
         (cmd "(steps/run! [{:name \"broken\" :done? (constantly false) :run! (steps/manual \"install foo\")}
                            {:name \"never\" :run! #(println \"NEVER\")}])")

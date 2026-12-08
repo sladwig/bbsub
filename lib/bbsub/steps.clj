@@ -20,7 +20,9 @@
     :when   fn, falsy when the step doesn't apply here (another OS, say).
 
   `--status` (or `--dry-run`) in args lists each step's state and changes
-  nothing."
+  nothing. `--check` does the same and exits 1 if any step is pending, for
+  a `doctor` command or a CI check. Steps without :done? can't be checked
+  and don't count."
   (:refer-clojure :exclude [run!])
   (:require [babashka.process :as p]
             [bbsub.core :as sub]
@@ -59,15 +61,18 @@
   at the first failure. On a failure it prints how to resume and exits 1."
   ([steps] (run! steps nil))
   ([steps argv]
-   (let [status? (some #{"--status" "--dry-run"} argv)
-         n       (count steps)]
+   (let [check?  (some #{"--check"} argv)
+         status? (or check? (some #{"--status" "--dry-run"} argv))
+         n       (count steps)
+         pending (atom 0)]
      (doseq [[i {:keys [name done?] :as step}] (map-indexed #(vector (inc %1) %2) steps)]
        (let [applies? (if-let [w (:when step)] (w) true)
              done     (when (and applies? done?) (done?))]
          (cond
            (not applies?) (line i n (paint "2" "–") (paint "2" (str name " (not on this machine)")))
            done           (line i n (paint "32" "✓") name)
-           status?        (line i n (paint "33" "·") (str name (paint "2" (if done? "  pending" "  runs every time"))))
+           status?        (do (when done? (swap! pending inc))
+                              (line i n (paint "33" "·") (str name (paint "2" (if done? "  pending" "  runs every time")))))
            :else
            (do (line i n (paint "36" "→") name)
                (let [error (try ((:run! step))
@@ -80,5 +85,9 @@
                                  " finished steps are skipped."))
                    (System/exit 1))
                  (line i n (paint "32" "✓") name))))))
-     (when-not status?
-       (println (str indent (paint "32" (str "All " n " steps done."))))))))
+     (cond
+       (and check? (pos? @pending))
+       (do (println (str indent (paint "31" (str @pending " of " n " steps not done."))))
+           (System/exit 1))
+       check?        (println (str indent (paint "32" (str "Nothing to do."))))
+       (not status?) (println (str indent (paint "32" (str "All " n " steps done."))))))))

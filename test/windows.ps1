@@ -88,6 +88,16 @@ Check 'steps run' ($r.Exit -eq 0 -and $r.Out -match 'All 1 steps done') $r.Out
 $r = Run $ops @('setup')
 Check 'steps are skipped the second time' (([regex]::Matches($r.Out, 'make a file')).Count -eq 1) $r.Out
 
+$r = Run $ops @('setup', '--check')
+Check 'steps --check exits 0 when done' ($r.Exit -eq 0 -and $r.Out -match 'Nothing to do') $r.Out
+
+# --- the agent skill: a link, or a copy where links need extra rights
+$r = Run $ops @('skill')
+Check 'skill writes .agents/skills' ((Test-Path (Join-Path $work 'ops\.agents\skills\ops\SKILL.md')) -and $r.Exit -eq 0) $r.Out
+Check 'and Claude Code finds it' (Test-Path (Join-Path $work 'ops\.claude\skills\ops\SKILL.md')) $r.Out
+$r = Run $ops @('skill', '--remove')
+Check 'skill --remove' (-not (Test-Path (Join-Path $work 'ops\.claude'))) $r.Out
+
 # --- seed and app: mounts, call, clone on demand
 $src = Join-Path $work 'src'; $ws = Join-Path $work 'ws'
 Run $bbsub @('init', 'seed', (Join-Path $src 'seed')) | Out-Null

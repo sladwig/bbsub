@@ -19,6 +19,7 @@ script/setup.clj         if present: idempotent setup, run by install.sh
 lib/<tool>/              your shared code: (require '[<tool>.something])
 lib/bbsub/               only if vendored (`<tool> vendor`); otherwise cached
 bb.edn                   :paths, :deps, :tasks, :bbsub/workspace; bbsub needs nothing here
+.agents/skills/<tool>/   optional: agent skill from `<tool> skill` (.claude/skills links to it)
 install.sh               optional: curl one-liner that clones this tool and runs setup
 ```
 
@@ -145,6 +146,8 @@ A tool's `setup` command makes this machine ready to work. Write it with
 - `:done?` checks the real state, such as a file, a login or a version, not a
   marker file. A step without `:done?` runs every time.
 - `(steps/manual "instructions")` is the `:run!` for things a person has to do.
-- `<tool> setup --status` shows what's done and changes nothing.
+- `<tool> setup --status` shows what's done and changes nothing; `--check`
+  does the same and exits 1 if anything is pending. Steps work in any command,
+  not only setup: a `doctor` made of checks, a `db reset`, a `deploy`.
 - `install.sh` runs `setup` after cloning, so a new machine needs only the
   curl one-liner.

@@ -81,6 +81,14 @@ needs completion or longer help.
 | `shell [zsh\|bash\|fish\|powershell]` | Shell setup: PATH and completion              |
 | `upgrade [version]`       | Move to another bbsub release (default: the latest)       |
 | `vendor [--remove]`       | Keep the framework in `lib/bbsub` instead of fetching it  |
+| `skill [--remove]`        | Install an agent skill (`.agents/skills`, `.claude/skills`) that explains the tool |
+
+**Agents:** `app skill` writes `.agents/skills/app/SKILL.md` in the
+[Agent Skills](https://agentskills.io) format, read by Codex, Cursor, Copilot
+and others, and links `.claude/skills/app` to it for Claude Code. The skill
+teaches the agent to ask the tool (`app`, `app help …`) rather than listing
+commands, so it stays current. It also covers adding commands the bbsub way.
+Commit both folders, and run `skill` again after `upgrade`.
 
 ## Tools that work together
 
@@ -92,7 +100,8 @@ project (`app`), checked out side by side in a workspace folder:
   next to seed on first use.
 - **Setup:** a tool's `setup` command is a list of idempotent steps
   (`bbsub.steps`). Stop it any time and run it again; finished steps are
-  skipped. `setup --status` shows where things stand. See
+  skipped. `setup --status` shows where things stand, and `--check` exits 1
+  while anything is pending (for a `doctor` command or CI). See
   `bin/bbsub example setup`.
 - **Calls:** `app setup` can start with `(sub/call "seed" "setup")`. That
   clones seed if needed and runs the company-wide steps first. Loops are caught.
