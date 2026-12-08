@@ -9,10 +9,10 @@
 #   gh api repos/{slug}/contents/install.ps1 -H 'Accept: application/vnd.github.raw' | iex
 & {
   $ErrorActionPreference = 'Stop'
-  $name = '{name}'
+  $tool = '{name}'
   $repo = if ($env:INSTALL_REPO) { $env:INSTALL_REPO } else { '{repo}' }
-  $dir  = if ($args.Count) { $args[0] } else { $name }
-  function Need($ok, $msg) { if (-not $ok) { throw "${name}: $msg" } }
+  $dir  = if ($args.Count) { $args[0] } else { $tool }
+  function Need($ok, $msg) { if (-not $ok) { throw "${tool}: $msg" } }
 
   Need (Get-Command git -ErrorAction SilentlyContinue) 'needs git: https://git-scm.com/download/win'
   $short  = $repo -match '^[\w.-]+/[\w.-]+$'
@@ -21,9 +21,9 @@
   if ($github -and (Get-Command gh -ErrorAction SilentlyContinue)) { gh auth status *> $null; $gh = ($LASTEXITCODE -eq 0) }
 
   if (Test-Path (Join-Path $dir '.git')) {
-    Write-Host "${name}: updating $dir"
+    Write-Host "${tool}: updating $dir"
     git -C $dir pull --ff-only
-    if ($LASTEXITCODE) { Write-Warning "${name}: couldn't fast-forward $dir; using it as it is" }
+    if ($LASTEXITCODE) { Write-Warning "${tool}: couldn't fast-forward $dir; using it as it is" }
   } elseif ($gh) {
     gh repo clone $repo $dir; Need ($LASTEXITCODE -eq 0) "couldn't clone $repo"
   } else {
@@ -31,12 +31,12 @@
     git clone $url $dir; Need ($LASTEXITCODE -eq 0) "couldn't clone $url"
   }
 
-  $bin = Join-Path (Resolve-Path $dir).Path "bin\$name.cmd"
+  $bin = Join-Path (Resolve-Path $dir).Path "bin\$tool.cmd"
   & $bin help setup *> $null
   if ($LASTEXITCODE -eq 0) {
     & $bin setup
     Need ($LASTEXITCODE -eq 0) "setup stopped; run it again with: $bin setup"
   }
-  Write-Host "`n$name is ready. For PATH and tab completion, add this to your `$PROFILE:"
+  Write-Host "`n$tool is ready. For PATH and tab completion, add this to your `$PROFILE:"
   Write-Host "  & '$bin' shell powershell | Out-String | Invoke-Expression"
 } @args

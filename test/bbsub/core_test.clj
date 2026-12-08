@@ -183,6 +183,8 @@
             (is (str/includes? (slurp (str (fs/path seed "install.sh"))) "repo=${INSTALL_REPO:-https://github.com/acme/seed}"))
             (is (str/includes? (slurp (str (fs/path seed "install.ps1"))) "'https://github.com/acme/seed'"))
             (is (str/includes? (slurp (str (fs/path seed "install.ps1"))) "raw.githubusercontent.com/acme/seed/main/install.ps1"))
+            (is (not (re-find #"\$\{?seed\b" (slurp (str (fs/path seed "install.ps1")))))
+                "placeholders don't leak into PowerShell variable names")
             (write! seed "script/setup.clj" "(println \"seed setup ran\")\n")
             (commit! seed)
             (let [r (p/sh {:dir (str dir) :in "" :extra-env (assoc dev-env "INSTALL_REPO" (str seed))}
