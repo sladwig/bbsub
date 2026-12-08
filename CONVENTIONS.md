@@ -9,6 +9,8 @@ in help and in completion.
 ```
 bin/<tool>               the launcher. It pins bb and bbsub, and the tool is named
                          after it. Change it only with `<tool> upgrade`.
+bin/<tool>.cmd           the Windows launcher; it reads the pins from bin/<tool>
+.gitattributes           keeps bin/<tool> LF and bin/<tool>.cmd CRLF
 script/                  one file per command (another dir: :bbsub/commands in bb.edn)
 script/<group>/          a directory is a group: `<tool> <group> <command>`
 script/<group>/README.md the group's summary (first plain line) and help
@@ -30,6 +32,10 @@ A name resolves in this order: `script/`, then bb.edn tasks, then the built-ins
 - **An executable `name`**, with no extension, in any language, runs as its own
   process. It gets `$BBSUB_ROOT` (the tool's dir) and `$BBSUB_TOOL` (its name).
 - **`name.edn`** mounts another bbsub tool (see below).
+- **On Windows**, which has no executable bit, commands are `.clj`, `.cmd`,
+  `.bat`, `.ps1` and `.exe` files, plus extensionless `#!` scripts, which run
+  through bash from Git for Windows. Write `.clj` for commands that should
+  work everywhere.
 - Each `.clj` command loads into its own namespace (`cmd.db.backup`), so any
   name is free to use.
 - **Names** are lowercase-with-dashes. Group by noun and name the command by
