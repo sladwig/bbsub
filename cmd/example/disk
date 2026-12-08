@@ -1,0 +1,7 @@
+#!/bin/sh
+# Summary: Free disk space (a plain shell script)
+# Usage: [path]
+#
+# Any executable is a command, in any language. It runs as its own process
+# with $BBSUB_ROOT (the tool's dir) and $BBSUB_TOOL (its name) set.
+df -h "${1:-$BBSUB_ROOT}"

@@ -1,0 +1,9 @@
+{:paths ["lib"]
+ ;; Deps for your commands. bin/<tool> loads these too, from any directory.
+ :deps {}
+ :tasks
+ {test {:doc "Run the framework tests"
+        :extra-paths ["test"]
+        :requires ([clojure.test :as t] [bbsub.core-test])
+        :task (let [{:keys [fail error]} (t/run-tests 'bbsub.core-test)]
+                (when (pos? (+ fail error)) (System/exit 1)))}}}
