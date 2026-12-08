@@ -11,7 +11,7 @@
          '[babashka.fs :as fs])
 
 (let [target (fs/path (sub/root) "lib" "bbsub")
-      self   (fs/path (sub/root) "bin" (sub/tool))]
+      self   (fs/path (sub/root) "bin" (sub/tool))]   ; the sh launcher holds the pins
   (if (some #{"--remove"} *command-line-args*)
     (do (when-not (:sha256 (sub/pins (slurp (str self))))
           (sub/die (str "bin/" (sub/tool) " pins no release to fetch; run '" (sub/invocation ["upgrade"]) "' first")))

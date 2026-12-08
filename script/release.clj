@@ -20,6 +20,7 @@
     (fs/copy (fs/path (sub/root) "LICENSE") (fs/path lib "LICENSE") {:replace-existing true})
     (fs/create-dirs (fs/path stage "bin"))
     (spit (str (fs/path stage "bin" "bbsub")) (sub/pin (slurp (str (fs/path (sub/root) "bin" "bbsub"))) version ""))
+    (fs/copy (fs/path (sub/root) "bin" "bbsub.cmd") (fs/path stage "bin" "bbsub.cmd"))
     (fs/create-dirs out)
     ;; COPYFILE_DISABLE: no macOS ._ files in the archive
     (p/shell {:extra-env {"COPYFILE_DISABLE" "1"}} "tar" "-czf" (str file) "-C" (str stage) "lib" "bin")

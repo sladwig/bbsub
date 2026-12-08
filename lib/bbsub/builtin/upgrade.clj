@@ -25,7 +25,7 @@
     (when-not (= 200 (:status r)) (sub/die (str "can't look up the latest release of " slug)))
     (str/replace (get (json/parse-string (:body r)) "tag_name") #"^v" "")))
 
-(let [self    (fs/path (sub/root) "bin" (sub/tool))
+(let [self    (fs/path (sub/root) "bin" (sub/tool))   ; the sh launcher holds the pins
       current (sub/pins (slurp (str self)))
       repo    (or (System/getenv "BBSUB_REPO") (:repo current))
       version (or (first *command-line-args*) (latest repo))
@@ -43,7 +43,11 @@
     (fs/create-dirs (fs/path tmp "out"))
     (p/shell "tar" "-xzf" (str archive) "-C" (str (fs/path tmp "out")))
     (spit (str self) (sub/pin (slurp (str (fs/path tmp "out" "bin" "bbsub"))) version got))
-    (fs/set-posix-file-permissions self "rwxr-xr-x")
+    (sub/make-executable! self)
+    ;; the Windows launcher reads its pins from bin/<tool>; releases since 0.3 ship it
+    (let [cmd (fs/path tmp "out" "bin" "bbsub.cmd")]
+      (when (fs/exists? cmd)
+        (fs/copy cmd (fs/path (sub/root) "bin" (str (sub/tool) ".cmd")) {:replace-existing true})))
     (when (sub/vendored?)
       (fs/delete-tree (fs/path (sub/root) "lib" "bbsub"))
       (fs/copy-tree (fs/path tmp "out" "lib" "bbsub") (fs/path (sub/root) "lib" "bbsub")))

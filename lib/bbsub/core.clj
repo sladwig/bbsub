@@ -101,14 +101,71 @@
 
 ;; ---------------------------------------------------------------- the tree
 
+(def windows? (fs/windows?))
+
 (defn clj? [f] (= "clj" (fs/extension f)))
 (defn mount? [f] (= "edn" (fs/extension f)))
 
+(def ^:private win-exts
+  "What Windows can run, as it has no executable bit."
+  ["cmd" "bat" "ps1" "exe"])
+
+(defn- ext [f] (some-> (fs/extension f) str/lower-case))
+
+(defn- shebang? [f]
+  (with-open [r (io/reader (str f))]
+    (let [buf (char-array 2)]
+      (and (= 2 (.read r buf)) (= "#!" (String. buf))))))
+
 (defn command-file?
-  "Commands are .clj files (run inside bb), .edn mounts of other tools, or
-  executables (run as-is)."
+  "Commands are .clj files (run inside bb), .edn mounts of other tools, and
+  executables. On Windows, which has no executable bit, those are .cmd,
+  .bat, .ps1 and .exe files, and extensionless scripts with a #! line (run
+  with bash, e.g. from Git for Windows)."
   [f]
-  (and (fs/regular-file? f) (or (clj? f) (mount? f) (fs/executable? f))))
+  (and (fs/regular-file? f)
+       (or (clj? f) (mount? f)
+           (if windows?
+             (or (some #{(ext f)} win-exts) (and (nil? (ext f)) (shebang? f)))
+             (fs/executable? f)))))
+
+(defn command-name
+  "A command file's name: without .clj/.edn, and on Windows without its
+  .cmd/.bat/.ps1/.exe."
+  [f]
+  (cond-> (fs/file-name f)
+    (or (clj? f) (mount? f) (and windows? (some #{(ext f)} win-exts))) fs/strip-ext))
+
+(defn launch-argv
+  "The argv that starts f, a command file or a tool's launcher. On Windows
+  that depends on the file type."
+  [f]
+  (let [s (str f)]
+    (cond (not windows?)               [s]
+          (#{"cmd" "bat"} (ext f))     ["cmd" "/c" s]
+          (= "ps1" (ext f))            ["powershell" "-NoProfile" "-ExecutionPolicy" "Bypass" "-File" s]
+          (and (nil? (ext f)) (fs/regular-file? f) (shebang? f))
+          [(str (or (fs/which "bash")
+                    (throw (ex-info (str s " is a #! script; on Windows that needs bash (Git for Windows)")
+                                    {::fail true}))))
+           s]
+          :else                        [s])))
+
+(defn exec!
+  "Hand over to argv: replace this process on macOS and Linux. Windows has
+  no exec, so there it runs argv and exits with its code."
+  [opts argv]
+  (if windows?
+    (System/exit (:exit (apply p/shell (merge {:continue true} opts) argv)))
+    (apply p/exec opts argv)))
+
+(defn make-executable! [f]
+  (when-not windows? (fs/set-posix-file-permissions f "rwxr-xr-x")))
+
+(defn tool-bin
+  "A tool's launcher in its checkout dir: bin/<tool>, or bin\\<tool>.cmd on Windows."
+  [dir tool]
+  (fs/path dir "bin" (cond-> tool windows? (str ".cmd"))))
 
 (defn group?
   "A group dir. The top, the commands dir itself, counts even when the tool
@@ -126,7 +183,7 @@
        (remove hidden?)
        (keep (fn [f]
                (cond (fs/directory? f) [(fs/file-name f) f]
-                     (command-file? f) [(cond-> (fs/file-name f) (or (clj? f) (mount? f)) fs/strip-ext) f])))
+                     (command-file? f) [(command-name f) f])))
        (sort-by first)))
 
 (defn resolve-cmd
@@ -140,7 +197,9 @@
         stop
         (let [d (fs/path dir w)
               hit (some #(when (command-file? %) %)
-                        [(fs/path dir (str w ".clj")) (fs/path dir (str w ".edn")) d])]
+                        (concat [(fs/path dir (str w ".clj")) (fs/path dir (str w ".edn"))]
+                                (when windows? (map #(fs/path dir (str w "." %)) win-exts))
+                                [d]))]
           (cond (fs/directory? d) (recur d (conj used w) more)
                 hit               {:path hit :words (conj used w) :args (vec more)}
                 :else             stop))))))
@@ -158,7 +217,7 @@
         tool (:tool m (fs/strip-ext (fs/file-name f)))
         dir  (let [d (fs/expand-home (:dir m tool))]
                (fs/normalize (if (fs/absolute? d) d (fs/path (workspace) d))))]
-    (assoc m :tool tool :dir dir :bin (fs/path dir "bin" tool))))
+    (assoc m :tool tool :dir dir :bin (tool-bin dir tool))))
 
 (defn- clone! [repo dir]
   (fs/create-dirs (fs/parent dir))
@@ -344,7 +403,7 @@
 (defn- mount-help [f words args]
   (let [{:keys [bin dir]} (mount-info f)]
     (if (fs/exists? bin)
-      (apply p/shell {:continue true} (str bin) "help" args)
+      (apply p/shell {:continue true} (concat (launch-argv bin) ["help"] args))
       (do (println (str (invocation words) ": " (summary f)))
           (println (str "\nNot cloned yet. '" (invocation (conj words "...")) "' clones it into " dir "."))))))
 
@@ -377,8 +436,8 @@
                 *ns*                (create-ns ns-sym)]
         (refer 'clojure.core)
         (load-file (str f))))
-    (apply p/exec {:extra-env {"BBSUB_ROOT" (str (root)) "BBSUB_TOOL" (tool)}}
-           (str f) args)))
+    (exec! {:extra-env {"BBSUB_ROOT" (str (root)) "BBSUB_TOOL" (tool)}}
+           (concat (launch-argv f) args))))
 
 ;; ---------------------------------------------------------------- completion
 
@@ -398,7 +457,7 @@
 
       (mount? path)
       (let [{:keys [bin]} (mount-info path)]
-        (when (fs/exists? bin) (:out (apply p/sh (str bin) "_completions" args))))
+        (when (fs/exists? bin) (:out (apply p/sh (concat (launch-argv bin) ["_completions"] args)))))
 
       (clj? path)
       (let [{:keys [complete dynamic?]} (doc path)]
@@ -415,7 +474,7 @@
       (let [{:keys [complete dynamic?]} (doc path)]
         (if dynamic?
           (:out (apply p/sh {:extra-env {"BBSUB_ROOT" (str (root)) "BBSUB_TOOL" (tool)}}
-                       (str path) "--complete" args))
+                       (concat (launch-argv path) ["--complete"] args)))
           complete)))))
 
 (defn completing
@@ -460,8 +519,8 @@
   demand), a checkout <workspace>/<name>, or <name> on PATH."
   [name]
   (let [mount (fs/path (cmd-dir) (str name ".edn"))
-        sib   (fs/path (workspace) name "bin" name)]
-    (cond (= name (tool))      (fs/path (root) "bin" name)
+        sib   (tool-bin (fs/path (workspace) name) name)]
+    (cond (= name (tool))      (tool-bin (root) name)
           (fs/exists? mount)   (ensure-cloned! (mount-info mount))
           (fs/exists? sib)     sib
           (fs/which name)      (fs/which name)
@@ -481,7 +540,7 @@
       (throw (ex-info (str "call loop: " (str/join " → " (conj stack id))) {::fail true})))
     (let [{:keys [exit]} (apply p/shell {:continue true
                                          :extra-env {"BBSUB_CALLS" (str/join "\n" (conj stack id))}}
-                                (str (find-tool tool-name)) argv)]
+                                (concat (launch-argv (find-tool tool-name)) argv))]
       (when-not (zero? exit)
         (throw (ex-info (str "'" id "' failed (exit " exit ")") {::fail true}))))))
 
@@ -501,7 +560,7 @@
         (die (str "babashka " have " is older than " need)))
       (binding [*out* *err*]
         (println (str (tool) ": bb " have " on PATH is older than " need ", using the pinned one")))
-      (apply p/exec {:extra-env {"BBSUB_PINNED" "1"}} (System/getenv "BBSUB_SELF") argv))))
+      (exec! {:extra-env {"BBSUB_PINNED" "1"}} (concat (launch-argv (System/getenv "BBSUB_SELF")) argv)))))
 
 (defn main
   [opts argv]
@@ -515,7 +574,7 @@
       task                                                (run-task task (rest args))
       (and (group? path) (or help? (empty? args))) (print-group path words)
       (group? path)                                (unknown path words args)
-      (mount? path)                                       (apply p/exec (str (ensure-cloned! (mount-info path))) args)
+      (mount? path)                                       (exec! {} (concat (launch-argv (ensure-cloned! (mount-info path))) args))
       help?                                               (print-command path words)
       :else
       (try (run path args)

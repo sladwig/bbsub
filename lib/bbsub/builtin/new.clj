@@ -88,6 +88,6 @@ echo \"{cmd}: $*\"
                          (str/replace "{cmd}" cmd)
                          (str/replace "{tool}" n)
                          (str/replace "{repo}" (str repo))))
-    (when sh? (fs/set-posix-file-permissions file "rwxr-xr-x"))
+    (when sh? (sub/make-executable! file))
     (println "created" (rel file))
     (println "try:   " (sub/invocation words) (cond repo "" sh? "hi" :else "hi --dry-run"))))

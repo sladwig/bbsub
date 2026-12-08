@@ -169,6 +169,10 @@
           (let [r (init "ops")]
             (is (zero? (:exit r)) (:err r)))
           (is (fs/executable? (fs/path ops "bin" "ops")))
+          (is (= (seq (fs/read-all-bytes (fs/path repo "bin" "bbsub.cmd")))
+                 (seq (fs/read-all-bytes (fs/path ops "bin" "ops.cmd"))))
+              "the Windows launcher is copied byte for byte, CRLF intact")
+          (is (= "bin/* text eol=lf\nbin/*.cmd text eol=crlf\n" (slurp (str (fs/path ops ".gitattributes")))))
           (is (fs/exists? (fs/path ops "README.md")))
           (is (fs/exists? (fs/path ops ".git")))
           (is (not-any? #(fs/exists? (fs/path ops %)) ["script" "LICENSE" "install.sh" "bb.edn" "test"]))
@@ -177,6 +181,8 @@
           (let [seed (fs/path dir "seed")]
             (init "seed" "--repo" "https://github.com/acme/seed")
             (is (str/includes? (slurp (str (fs/path seed "install.sh"))) "repo=${INSTALL_REPO:-https://github.com/acme/seed}"))
+            (is (str/includes? (slurp (str (fs/path seed "install.ps1"))) "'https://github.com/acme/seed'"))
+            (is (str/includes? (slurp (str (fs/path seed "install.ps1"))) "raw.githubusercontent.com/acme/seed/main/install.ps1"))
             (write! seed "script/setup.clj" "(println \"seed setup ran\")\n")
             (commit! seed)
             (let [r (p/sh {:dir (str dir) :in "" :extra-env (assoc dev-env "INSTALL_REPO" (str seed))}
@@ -236,7 +242,9 @@
             (is (str/includes? (:err r) "checksum mismatch")))
           (is (not (fs/exists? (fs/path dir "cache" "bbsub-9.0.9")))))
         (testing "upgrade repins bin/<tool>"
+          (is (not (fs/exists? (fs/path dir "t" "bin" "t.cmd"))))
           (is (zero? (:exit (t "upgrade" "9.0.1"))))
+          (is (fs/exists? (fs/path dir "t" "bin" "t.cmd")) "upgrade adds the Windows launcher")
           (is (= "9.0.1" (:version (sub/pins (slurp (str (fs/path dir "t" "bin" "t")))))))
           (is (= "dev!" (:out (t "dev")))))
         (testing "vendor keeps the framework in the repo; --remove goes back to fetching"
