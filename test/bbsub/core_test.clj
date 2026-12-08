@@ -247,6 +247,13 @@
           (is (not (fs/exists? (fs/path dir "t" "bin" "t.cmd"))))
           (is (zero? (:exit (t "upgrade" "9.0.1"))))
           (is (fs/exists? (fs/path dir "t" "bin" "t.cmd")) "upgrade adds the Windows launcher")
+          (testing "and adds it when already on the version (tools upgraded by a pre-0.3 framework)"
+            (fs/delete (fs/path dir "t" "bin" "t.cmd"))
+            (fs/delete (fs/path dir "t" ".gitattributes"))
+            (let [r (t "upgrade" "9.0.1")]
+              (is (str/includes? (:out r) "added bin/t.cmd") (:err r)))
+            (is (fs/exists? (fs/path dir "t" "bin" "t.cmd")))
+            (is (fs/exists? (fs/path dir "t" ".gitattributes"))))
           (is (= "9.0.1" (:version (sub/pins (slurp (str (fs/path dir "t" "bin" "t")))))))
           (is (= "dev!" (:out (t "dev")))))
         (testing "vendor keeps the framework in the repo; --remove goes back to fetching"

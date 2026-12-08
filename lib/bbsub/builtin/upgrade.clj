@@ -25,6 +25,20 @@
     (when-not (= 200 (:status r)) (sub/die (str "can't look up the latest release of " slug)))
     (str/replace (get (json/parse-string (:body r)) "tag_name") #"^v" "")))
 
+(defn add-windows-launcher!
+  "Put bin/<tool>.cmd in place from a release's bin/bbsub.cmd (releases
+  since 0.3 ship it), with the .gitattributes that keeps it CRLF. True if
+  it was missing."
+  [release-cmd]
+  (let [cmd (fs/path (sub/root) "bin" (str (sub/tool) ".cmd"))
+        attrs (fs/path (sub/root) ".gitattributes")
+        new? (not (fs/exists? cmd))]
+    (when (fs/exists? release-cmd)
+      (fs/copy release-cmd cmd {:replace-existing true})
+      (when-not (fs/exists? attrs)
+        (spit (str attrs) "bin/* text eol=lf\nbin/*.cmd text eol=crlf\n"))
+      new?)))
+
 (let [self    (fs/path (sub/root) "bin" (sub/tool))   ; the sh launcher holds the pins
       current (sub/pins (slurp (str self)))
       repo    (or (System/getenv "BBSUB_REPO") (:repo current))
@@ -33,6 +47,10 @@
       tmp     (fs/create-temp-dir)
       archive (fs/path tmp "bbsub.tar.gz")]
   (when (and (= version (:version current)) (:sha256 current))
+    ;; a tool upgraded by a pre-0.3 framework has no Windows launcher yet:
+    ;; take it from the release this tool now runs on
+    (when (add-windows-launcher! (fs/path (fs/parent (fs/parent (sub/lib-dir))) "bin" "bbsub.cmd"))
+      (println (str "added bin/" (sub/tool) ".cmd for Windows; commit it")))
     (println (str (sub/tool) " is already on bbsub " version))
     (System/exit 0))
   (fetch (str dist "/bbsub-" version ".tar.gz.sha256") (fs/path tmp "sum"))
@@ -44,10 +62,8 @@
     (p/shell "tar" "-xzf" (str archive) "-C" (str (fs/path tmp "out")))
     (spit (str self) (sub/pin (slurp (str (fs/path tmp "out" "bin" "bbsub"))) version got))
     (sub/make-executable! self)
-    ;; the Windows launcher reads its pins from bin/<tool>; releases since 0.3 ship it
-    (let [cmd (fs/path tmp "out" "bin" "bbsub.cmd")]
-      (when (fs/exists? cmd)
-        (fs/copy cmd (fs/path (sub/root) "bin" (str (sub/tool) ".cmd")) {:replace-existing true})))
+    ;; the Windows launcher reads its pins from bin/<tool>
+    (add-windows-launcher! (fs/path tmp "out" "bin" "bbsub.cmd"))
     (when (sub/vendored?)
       (fs/delete-tree (fs/path (sub/root) "lib" "bbsub"))
       (fs/copy-tree (fs/path tmp "out" "lib" "bbsub") (fs/path (sub/root) "lib" "bbsub")))
