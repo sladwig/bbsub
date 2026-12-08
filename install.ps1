@@ -7,6 +7,7 @@
 & {
   # No global 'Stop': git writes progress to stderr, which Windows PowerShell
   # turns into errors when output is redirected. Exit codes are checked instead.
+  $ErrorActionPreference = 'Continue'   # also when the caller has 'Stop'
   $ProgressPreference = 'SilentlyContinue'
   $repo = if ($env:BBSUB_REPO) { $env:BBSUB_REPO } else { 'https://github.com/sladwig/bbsub' }
   $ref  = if ($env:BBSUB_REF) { $env:BBSUB_REF } else { 'main' }

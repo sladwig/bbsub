@@ -11,6 +11,7 @@
   # No global 'Stop': git and the tool write progress to stderr, which Windows
   # PowerShell turns into errors when output is redirected. Exit codes are
   # checked instead.
+  $ErrorActionPreference = 'Continue'   # also when the caller has 'Stop'
   $tool = '{name}'
   $repo = if ($env:INSTALL_REPO) { $env:INSTALL_REPO } else { '{repo}' }
   $dir  = if ($args.Count) { $args[0] } else { $tool }
