@@ -6,6 +6,9 @@
   A command can also be a mount, cmd/<name>.edn, which hands everything
   after <name> to another bbsub tool, cloning it into the workspace first.
 
+  The public tasks of the tool's bb.edn are commands too, so a project's
+  existing `bb <task>` is also `<tool> <task>`. cmd/ wins on a name clash.
+
   Commands can require this namespace for `root`, `tool`, `workspace`,
   `call`, `die` and `completing`."
   (:require [babashka.fs :as fs]
@@ -143,6 +146,49 @@
   bin)
 
 
+;; ---------------------------------------------------------------- bb tasks
+
+(defn tasks
+  "Public tasks in this tool's bb.edn, as a sorted map of name to task map.
+  Like `bb tasks`, it leaves out names starting with - and :private ones.
+  Tasks shadowed by a cmd/ file or group aren't included."
+  []
+  (into (sorted-map)
+        (for [[k v] (:tasks (config))
+              :when (symbol? k)
+              :let  [n (str k), m (if (map? v) v {:task v})]
+              :when (not (or (str/starts-with? n "-") (:private m)))
+              :when (seq (:args (resolve-words [n])))     ; not shadowed by cmd/
+              ]
+          [n m])))
+
+(defn- task-of
+  "The task a resolve-words result points at: words left over at the top
+  of cmd/ whose first one names a task."
+  [{:keys [path words args]}]
+  (when (and (empty? words) (seq args) (= path (cmd-dir)))
+    (when (contains? (tasks) (first args)) (first args))))
+
+(defn- bb-bin [] (or (System/getenv "BBSUB_BB_BIN") "bb"))
+
+(defn run-task
+  "Run a bb task the way `bb <task> args...` would in the tool's root, and
+  exit with its exit code."
+  [name args]
+  (let [cfg (fs/path (root) "bb.edn")
+        {:keys [exit]} (apply p/shell {:dir (str (root)) :continue true}
+                              (bb-bin) "--config" (str cfg) "run" name args)]
+    (System/exit exit)))
+
+(defn print-task [name]
+  (let [{:keys [doc depends]} (get (tasks) name)]
+    (println (str "Usage: " (invocation [name]) " [args...]"))
+    (println)
+    (println (or doc "(a bb task without :doc)"))
+    (println)
+    (println (str "Runs `bb " name "` in " (root)
+                  (when (seq depends) (str ", after: " (str/join ", " depends))) "."))))
+
 ;; ---------------------------------------------------------------- docs
 
 (def ^:private header-key #"^(Summary|Usage|Complete):\s*(.*)$")
@@ -207,6 +253,12 @@
       (println (str "  " n (when (nested? path) " …")
                     (apply str (repeat (- (+ 3 width) (count n) (if (nested? path) 2 0)) " "))
                     (summary path)))))
+  (when-let [ts (and (= dir (cmd-dir)) (seq (tasks)))]
+    (let [width (apply max 8 (map (comp count key) ts))]
+      (println)
+      (println "Tasks (bb.edn):")
+      (doseq [[n {:keys [doc]}] ts]
+        (println (str "  " n (apply str (repeat (- (+ 3 width) (count n)) " ")) (or doc ""))))))
   (println)
   (println (str "Run '" (invocation ["help"]) " <command>' for details.")))
 
@@ -219,7 +271,7 @@
     (when (seq help) (println) (println help))))
 
 (defn- unknown [dir words [w]]
-  (let [names   (map first (entries dir))
+  (let [names   (concat (map first (entries dir)) (when (= dir (cmd-dir)) (keys (tasks))))
         similar (filter #(or (str/starts-with? % (subs w 0 1)) (str/includes? % w)) names)]
     (binding [*out* *err*]
       (println (str (tool) ": no such command '" (str/join " " (conj words w)) "'"))
@@ -238,8 +290,9 @@
 (defn help
   "Print help for the group or command named by words."
   [words]
-  (let [{:keys [path words args]} (resolve-words words)]
-    (cond (and (fs/directory? path) (seq args)) (unknown path words args)
+  (let [{:keys [path words args] :as r} (resolve-words words)]
+    (cond (task-of r)                           (print-task (task-of r))
+          (and (fs/directory? path) (seq args)) (unknown path words args)
           (fs/directory? path)                  (print-group path words)
           (mount? path)                         (mount-help path words args)
           :else                                 (print-command path words))))
@@ -269,10 +322,13 @@
   "Completion candidates for the word that follows argv. Returns nil when it
   has no opinion, and the shell then falls back to file names."
   [argv]
-  (let [{:keys [path args]} (resolve-words argv)]
+  (let [{:keys [path args] :as r} (resolve-words argv)]
     (cond
+      (task-of r) nil
+
       (fs/directory? path)
-      (when (empty? args) (map first (entries path)))
+      (when (empty? args)
+        (concat (map first (entries path)) (when (= path (cmd-dir)) (keys (tasks)))))
 
       (mount? path)
       (let [{:keys [bin]} (mount-info path)]
@@ -359,10 +415,13 @@
 (defn main
   [opts argv]
   (init! opts)
-  (let [{:keys [path words args]} (resolve-words argv)
-        help? (#{"-h" "--help"} (first args))]
-    (swap! ctx assoc :words words)
+  (let [{:keys [path words args] :as r} (resolve-words argv)
+        help? (#{"-h" "--help"} (first args))
+        task  (task-of r)]
+    (swap! ctx assoc :words (if task [task] words))
     (cond
+      (and task (#{"-h" "--help"} (second args)))         (print-task task)
+      task                                                (run-task task (rest args))
       (and (fs/directory? path) (or help? (empty? args))) (print-group path words)
       (fs/directory? path)                                (unknown path words args)
       (mount? path)                                       (apply p/exec (str (ensure-cloned! (mount-info path))) args)

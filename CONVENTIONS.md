@@ -12,11 +12,12 @@ bin/<tool>               sh shim: finds or fetches bb, runs bbsub.core. Rename i
 cmd/                     one file per command
 cmd/<group>/             a directory is a group: `<tool> <group> <command>`
 cmd/<group>/README.md    the group's summary (first plain line) and help
+(bb.edn :tasks)          public bb tasks are commands too; cmd/ wins on a clash
 cmd/<name>.edn           a mount: another bbsub tool, as `<tool> <name> ...`
 cmd/setup.clj            if present: idempotent setup, run by install.sh
 lib/<tool>/              your shared code: (require '[<tool>.something])
-lib/bbsub/               the framework: core.clj, steps.clj, templates/
-bb.edn                   :deps for your commands, :bbsub/workspace, repo tasks (`bb test`)
+lib/bbsub/               the framework: boot.clj, core.clj, steps.clj, templates/, LICENSE
+bb.edn                   :paths, :deps, :tasks and :bbsub/workspace; bbsub itself needs nothing in it
 install.sh               curl one-liner: clone (or update) this tool, run its setup
 test/                    tests
 ```
@@ -36,6 +37,14 @@ test/                    tests
   plumbing that other commands or scripts call.
 - `<tool> new [group...] <name> [--sh | --mount <repo>]` writes a command from
   a template.
+
+## bb tasks
+
+Every public task in bb.edn (not `-name`, not `:private`) is a command:
+`<tool> <task> args...` runs `bb <task> args...` in the tool's root and exits
+with the task's exit code. The task's `:doc` is its summary and help. Keep
+simple things as tasks. When a task needs completion, longer help or a
+group, make it a `cmd/` file of the same name, which takes over.
 
 ## The header
 

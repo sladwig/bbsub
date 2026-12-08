@@ -19,6 +19,17 @@
 
 (def ^:dynamic *root* nil)
 
+(def ^:private project-bb-edn
+  "{:paths [\"src\"]
+ :tasks {dev      {:doc \"Start dev\" :task (println \"dev in\" (str (babashka.fs/cwd)) *command-line-args*)}
+         test     {:doc \"Project tests\" :depends [lint] :task (println \"tests\")}
+         lint     (println \"lint\")
+         fail     {:task (System/exit 3)}
+         new      {:doc \"shadowed by cmd/new.clj\" :task (println \"TASK NEW\")}
+         -private (println \"private\")
+         hidden   {:private true :task (println \"hidden\")}}}")
+
+
 (use-fixtures :each
   (fn [t]
     (fs/with-temp-dir [root {}]
@@ -145,6 +156,21 @@
             (is (zero? (:exit r)) (:err r))
             (is (str/includes? (:out r) "ops setup ran"))
             (is (fs/exists? (fs/path dir "copy" "bin" "ops")))))
+        (is (fs/exists? (fs/path ops "lib" "bbsub" "LICENSE")))
+        (is (not (fs/exists? (fs/path ops "LICENSE"))) "bbsub's license stays with the framework")
+        (testing "init into an existing project adds files and changes none"
+          (let [proj (fs/path dir "proj")]
+            (write! proj "bb.edn" project-bb-edn)
+            (write! proj "README.md" "# proj\n")
+            (let [r (p/sh {:dir (str dir)} (str bin) "init" "proj" "proj")]
+              (is (zero? (:exit r)) (:err r)))
+            (is (= project-bb-edn (slurp (str (fs/path proj "bb.edn")))))
+            (is (= "# proj\n" (slurp (str (fs/path proj "README.md")))))
+            (is (not (fs/exists? (fs/path proj "test"))))
+            (is (fs/exists? (fs/path proj "cmd" "CONVENTIONS.md")))
+            (is (str/includes? (:out (p/sh (str (fs/path proj "bin" "proj")) "dev")) "dev in"))
+            (testing "and running it again is harmless"
+              (is (zero? (:exit (p/sh {:dir (str dir)} (str bin) "init" "proj" "proj")))))))
         (testing "a symlinked tool keeps its name and finds its root"
           (fs/create-sym-link (fs/path dir "o") (fs/path ops "bin" "ops"))
           (is (str/starts-with? (:out (p/sh (str (fs/path dir "o")))) "Usage: ops <command>")))))))
@@ -206,9 +232,35 @@
           (is (str/includes? (:out (seed "completions" "app")) "setup"))
           (is (str/includes? (:out (seed "help" "app" "setup")) "App setup"))
           (is (zero? (:exit (seed "app" "setup")))))
+        (testing "a mounted tool's bb tasks work through the mount"
+          (spit (str (fs/path ws "app" "bb.edn")) "{:tasks {dev {:doc \"Dev\" :task (println \"app dev\")}}}")
+          (is (= "app dev" (:out (seed "app" "dev")))))
         (testing "a call loop is caught"
           (spit (str (fs/path ws "seed" "cmd" "setup.clj"))
                 "(require '[bbsub.core :as sub])\n(sub/call \"app\" \"setup\")\n")
           (let [r (app "setup")]
             (is (= 1 (:exit r)))
             (is (str/includes? (:err r) "call loop: app setup → seed setup → app setup"))))))))
+
+(deftest tasks-test
+  (fs/with-temp-dir [dir {}]
+    (let [t (tool! dir)]
+      (spit (str (fs/path dir "bb.edn")) project-bb-edn)
+      (testing "public tasks are listed, private and shadowed ones aren't"
+        (let [out (:out (t))]
+          (is (str/includes? out "Tasks (bb.edn):"))
+          (is (str/includes? out "dev        Start dev"))
+          (is (not (re-find #"private|hidden|shadowed" out)))))
+      (testing "a task runs like `bb <task>` in the tool's root, args and :depends included"
+        (is (= (str "dev in " (fs/real-path dir) " (--port 1)") (:out (t "dev" "--port" "1"))))
+        (is (= "lint\ntests" (:out (t "test")))))
+      (testing "its exit code comes through"
+        (is (= 3 (:exit (t "fail")))))
+      (testing "cmd/ wins on a name clash"
+        (is (not (str/includes? (:out (t "new" "x")) "TASK NEW"))))
+      (testing "help, -h, completion, commands, did-you-mean"
+        (is (str/includes? (:out (t "help" "test")) "Project tests"))
+        (is (str/includes? (:out (t "test" "-h")) "after: lint"))
+        (is (str/includes? (:out (t "completions")) "dev"))
+        (is (str/includes? (:out (t "commands")) "lint"))
+        (is (str/includes? (:err (t "tset")) "Did you mean: t test"))))))

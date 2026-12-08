@@ -63,5 +63,11 @@ else
   [ -x "$bb" ] || fetch_bb "$bb"
 fi
 
-export BBSUB_ROOT="$root" BBSUB_TOOL="$tool" BBSUB_SELF="$root/bin/$tool" BBSUB_MIN_BB="$BB_MIN"
-exec "$bb" --config "$root/bb.edn" -m bbsub.core "$@"
+export BBSUB_ROOT="$root" BBSUB_TOOL="$tool" BBSUB_SELF="$root/bin/$tool" \
+       BBSUB_MIN_BB="$BB_MIN" BBSUB_BB_BIN="$bb"
+# bb.edn is the tool's (or the project's): its :paths, :deps and :tasks apply.
+if [ -f "$root/bb.edn" ]; then
+  exec "$bb" --config "$root/bb.edn" "$root/lib/bbsub/boot.clj" "$@"
+else
+  exec "$bb" "$root/lib/bbsub/boot.clj" "$@"
+fi

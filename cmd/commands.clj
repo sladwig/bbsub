@@ -22,5 +22,8 @@
 (let [summary? (some #{"--summary" "-s"} *command-line-args*)
       {:keys [path words]} (sub/resolve-words (remove #(str/starts-with? % "-") *command-line-args*))]
   (if (fs/directory? path)
-    (walk path words summary?)
+    (do (walk path words summary?)
+        (when (= path (sub/cmd-dir))
+          (doseq [[n {:keys [doc]}] (sub/tasks)]
+            (println (str n (when summary? (str "\t" (or doc ""))))))))
     (sub/die (str "'" (str/join " " words) "' is a command, not a group"))))

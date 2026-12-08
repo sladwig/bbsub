@@ -28,6 +28,10 @@ git clone https://github.com/sladwig/bbsub && cd bbsub
 bin/bbsub example greet Ada --shout
 ```
 
+**Already have a project?** `bbsub init app path/to/app` adds the tool to it
+without overwriting anything. Its `bb.edn` stays as it is, and its tasks
+become commands (see below).
+
 `init` renames `bin/bbsub` to `bin/<name>`. It drops the examples, this
 README, `install.sh` and itself, and keeps the framework, the built-in
 commands, the tests and [CONVENTIONS.md](CONVENTIONS.md). Renaming
@@ -42,6 +46,24 @@ bin/ops host ping web-1        # live right away; edit the file
 bin/ops help host ping         # help comes from the file's header
 eval "$(bin/ops shell)"        # PATH + tab completion (zsh, bash, fish), for your rc file
 ```
+
+## bb tasks are commands too
+
+The public tasks in the tool's `bb.edn` show up as commands, with no
+translating needed. In a project that already uses `bb dev`, `bb test` and
+so on:
+
+```sh
+app                  # lists cmd/ commands, then "Tasks (bb.edn)" with their :doc
+app dev --port 3000  # runs `bb dev --port 3000` in the project root, from any directory
+app help test        # the task's :doc and :depends
+seed app test        # through a mount, too
+```
+
+Tab completion covers them. Private tasks (`-name` or `:private true`) stay
+hidden, and if a `cmd/` file has the same name, the `cmd/` file wins. Move a
+task into `cmd/` once it needs more than `bb.edn` can give it, such as
+completion or longer help.
 
 ## Tools that work together
 
@@ -77,15 +99,21 @@ The details are in [CONVENTIONS.md](CONVENTIONS.md).
 ## How it works
 
 `bin/bbsub` is a POSIX sh shim. It finds or fetches bb, then runs
-`bb --config <root>/bb.edn -m bbsub.core`. bb loads `:paths` and `:deps` from
-the tool's own bb.edn, wherever you run it from. `bbsub.core` walks the
+`bb --config <root>/bb.edn lib/bbsub/boot.clj`. bb loads `:paths`, `:deps`
+and `:tasks` from the tool's bb.edn, wherever you run it from. `boot.clj`
+adds `lib/` to the classpath itself, so a project's bb.edn needs nothing for
+bbsub. `bbsub.core` walks the
 arguments down `cmd/` as far as they match a group or command. A `.clj`
 command is `load-file`d with the remaining args, and any other executable is
 exec'd. Symlinking `bin/<tool>` into `~/bin` works.
 
 The framework is [lib/bbsub/core.clj](lib/bbsub/core.clj) plus
-[lib/bbsub/steps.clj](lib/bbsub/steps.clj) for setups. `bb test` runs the
-tests.
+[lib/bbsub/steps.clj](lib/bbsub/steps.clj) for setups. `bb test` (or
+`bin/bbsub test`) runs the tests.
+
+bbsub is MIT licensed. Tools made with `init` carry the notice in
+`lib/bbsub/LICENSE`, next to the framework code, and stay under whatever
+license you choose for them.
 
 | Environment     | Effect                                                    |
 |-----------------|-----------------------------------------------------------|
