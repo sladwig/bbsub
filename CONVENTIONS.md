@@ -1,6 +1,6 @@
 # Conventions
 
-A command is a file, and the file's place in `cmd/` is its name. You don't
+A command is a file, and the file's place in `script/` is its name. You don't
 register commands anywhere: add a file and it shows up in the command list,
 in help and in completion.
 
@@ -9,18 +9,18 @@ in help and in completion.
 ```
 bin/<tool>               the launcher. It pins bb and bbsub, and the tool is named
                          after it. Change it only with `<tool> upgrade`.
-cmd/                     one file per command
-cmd/<group>/             a directory is a group: `<tool> <group> <command>`
-cmd/<group>/README.md    the group's summary (first plain line) and help
-cmd/<name>.edn           a mount: another bbsub tool, as `<tool> <name> ...`
-cmd/setup.clj            if present: idempotent setup, run by install.sh
+script/                  one file per command (another dir: :bbsub/commands in bb.edn)
+script/<group>/          a directory is a group: `<tool> <group> <command>`
+script/<group>/README.md the group's summary (first plain line) and help
+script/<name>.edn        a mount: another bbsub tool, as `<tool> <name> ...`
+script/setup.clj         if present: idempotent setup, run by install.sh
 lib/<tool>/              your shared code: (require '[<tool>.something])
 lib/bbsub/               only if vendored (`<tool> vendor`); otherwise cached
 bb.edn                   :paths, :deps, :tasks, :bbsub/workspace; bbsub needs nothing here
 install.sh               optional: curl one-liner that clones this tool and runs setup
 ```
 
-A name resolves in this order: `cmd/`, then bb.edn tasks, then the built-ins
+A name resolves in this order: `script/`, then bb.edn tasks, then the built-ins
 (help, commands, new, shell, upgrade, vendor).
 
 ## Commands
@@ -38,7 +38,7 @@ A name resolves in this order: `cmd/`, then bb.edn tasks, then the built-ins
   plumbing that other commands or scripts call.
 - `<tool> new [group...] <name> [--sh | --mount <repo>]` writes a command from
   a template.
-- A `cmd/` file named like a built-in (e.g. `cmd/setup.clj`, `cmd/shell.clj`)
+- A `script/` file named like a built-in (e.g. `script/setup.clj`, `script/shell.clj`)
   replaces it.
 
 ## bb tasks
@@ -48,7 +48,7 @@ it beats a built-in of the same name:
 `<tool> <task> args...` runs `bb <task> args...` in the tool's root and exits
 with the task's exit code. The task's `:doc` is its summary and help. Keep
 simple things as tasks. When a task needs completion, longer help or a
-group, make it a `cmd/` file of the same name, which takes over.
+group, make it a `script/` file of the same name, which takes over.
 
 ## The header
 
@@ -101,7 +101,7 @@ live side by side in a **workspace** folder:
 By default the workspace is the folder that holds the tool. Set it with
 `:bbsub/workspace "~/acme"` in bb.edn, or with `$BBSUB_WORKSPACE`.
 
-**A mount** makes another tool a command. `cmd/app.edn`:
+**A mount** makes another tool a command. `script/app.edn`:
 
 ```clojure
 ;; Summary: The app: our product

@@ -1,6 +1,6 @@
 # bbsub
 
-Every file in `cmd/` is a command. This is a Babashka take on
+Every file in `script/` is a command. This is a Babashka take on
 [basecamp/sub](https://github.com/basecamp/sub): adding a file adds a
 command, and help and tab completion are read from each file's comment
 header. The tasks in your `bb.edn` are commands too.
@@ -14,7 +14,7 @@ Linux, x86_64 and arm64.
 ```
 your-repo/
   bin/app      ← the launcher: pins bb and bbsub versions
-  cmd/         ← your commands, if any (bb.edn tasks need none)
+  script/         ← your commands, if any (bb.edn tasks need none)
   bb.edn       ← yours, unchanged
 ```
 
@@ -37,15 +37,20 @@ Renaming the file renames the tool, and symlinking it into `~/bin` works.
 
 ```sh
 app                        # list commands, bb tasks and built-ins
-app new host ping          # writes cmd/host/ping.clj (+ cmd/host/README.md)
+app new host ping          # writes script/host/ping.clj (+ script/host/README.md)
 app host ping web-1        # live right away; edit the file
 app help host ping         # help comes from the file's header
 app dev --port 3000        # a bb task: `bb dev --port 3000` in the repo root
 eval "$(bin/app shell)"    # PATH + tab completion (zsh, bash, fish), for your rc file
 ```
 
-On a name clash `cmd/` beats tasks, and tasks beat built-ins. Private tasks
-(`-name`, `:private true`) stay hidden. Move a task into `cmd/` once it
+`script/` follows GitHub's [Scripts to Rule Them All](https://github.com/github/scripts-to-rule-them-all):
+a repo that already has `script/bootstrap` or `script/test` gets them as
+`app bootstrap` and `app test`, and they still run on their own. To use
+another folder, set `:bbsub/commands "tools"` in bb.edn.
+
+On a name clash `script/` beats tasks, and tasks beat built-ins. Private tasks
+(`-name`, `:private true`) stay hidden. Move a task into `script/` once it
 needs completion or longer help.
 
 | Built-in                  | What it does                                              |
@@ -63,7 +68,7 @@ bbsub is meant for setups like a company tool (`seed`) plus one tool per
 project (`app`), checked out side by side in a workspace folder:
 
 - **Mounts:** `seed new app --mount git@github.com:acme/app.git` writes
-  `cmd/app.edn`. From then on, `seed app setup` runs `app setup`, cloning app
+  `script/app.edn`. From then on, `seed app setup` runs `app setup`, cloning app
   next to seed on first use.
 - **Setup:** a tool's `setup` command is a list of idempotent steps
   (`bbsub.steps`). Stop it any time and run it again; finished steps are
@@ -91,7 +96,7 @@ pinned release to `lib/bbsub`, and the launcher prefers that copy.
 `bin/<tool>` finds or fetches bb and the framework, then runs
 `bb --config <root>/bb.edn <framework>/bbsub/boot.clj`. bb loads `:paths`,
 `:deps` and `:tasks` from the tool's bb.edn, wherever you run it from.
-`bbsub.core` walks the arguments down `cmd/` as far as they match a group or
+`bbsub.core` walks the arguments down `script/` as far as they match a group or
 command. A `.clj` command is `load-file`d in its own namespace with the
 remaining args, and any other executable is exec'd.
 

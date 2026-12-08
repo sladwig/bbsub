@@ -32,7 +32,8 @@ else
 fi
 dir=$(cd "$dir" && pwd)
 
-if [ -e "$dir/cmd/setup.clj" ] || [ -x "$dir/cmd/setup" ]; then
+# Run setup if the tool has one (a script, or a bb task).
+if "$dir/bin/$name" help setup >/dev/null 2>&1; then
   # When piped from curl, stdin is this script; give setup the terminal.
   if (exec </dev/tty) 2>/dev/null; then "$dir/bin/$name" setup </dev/tty
   else "$dir/bin/$name" setup; fi

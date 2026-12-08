@@ -1,15 +1,16 @@
 (ns bbsub.core
   "The whole framework. Words on the command line are resolved to a file
-  under cmd/, which is run with the remaining args. Help and shell
+  under script/ (or the dir named by :bbsub/commands in bb.edn), which is
+  run with the remaining args. Help and shell
   completion are read from the comment header of that file.
 
-  A command can also be a mount, cmd/<name>.edn, which hands everything
+  A command can also be a mount, script/<name>.edn, which hands everything
   after <name> to another bbsub tool, cloning it into the workspace first.
 
   The public tasks of the tool's bb.edn are commands too, so a project's
   existing `bb <task>` is also `<tool> <task>`. Under both are the built-in
   commands in lib/bbsub/builtin (help, new, shell, ...). On a name clash
-  cmd/ wins over tasks, and tasks win over built-ins.
+  script/ wins over tasks, and tasks win over built-ins.
 
   Commands can require this namespace for `root`, `tool`, `workspace`,
   `call`, `die` and `completing`."
@@ -30,7 +31,15 @@
 
 (defn root "The tool's checkout dir." [] (:root @ctx))
 (defn tool "The tool's name, which is the file name of bin/<tool>." [] (:tool @ctx))
-(defn cmd-dir [] (fs/path (root) "cmd"))
+(declare config)
+
+(defn cmd-dir
+  "The commands dir: script/, as in GitHub's \"Scripts to Rule Them All\",
+  unless bb.edn says otherwise with :bbsub/commands \"some/dir\"."
+  []
+  (fs/path (root) (or (:bbsub/commands (config)) "script")))
+
+(defn cmd-dir-name [] (str (fs/relativize (root) (cmd-dir)) "/"))
 
 (defn lib-dir
   "Where the running framework lives: the tool's lib/bbsub if vendored,
@@ -40,12 +49,20 @@
 
 (defn builtin-dir [] (fs/path (lib-dir) "builtin"))
 
+(defonce ^:private config-cache (atom nil))
+
 (defn config
-  "This tool's bb.edn, where bbsub reads :bbsub/workspace."
+  "This tool's bb.edn, where bbsub reads :bbsub/commands and
+  :bbsub/workspace. Read again only when the file changes."
   []
   (let [f (fs/path (root) "bb.edn")]
     (when (fs/exists? f)
-      (binding [*read-eval* false] (read-string (slurp (str f)))))))
+      (let [k [(str f) (fs/last-modified-time f)]]
+        (if (= k (first @config-cache))
+          (second @config-cache)
+          (let [v (binding [*read-eval* false] (read-string (slurp (str f))))]
+            (reset! config-cache [k v])
+            v))))))
 
 (defn- under-root [path]
   (let [p (fs/expand-home path)]
@@ -94,7 +111,8 @@
   (and (fs/regular-file? f) (or (clj? f) (mount? f) (fs/executable? f))))
 
 (defn group?
-  "A group dir. The top, cmd/ itself, counts even when the tool has none."
+  "A group dir. The top, the commands dir itself, counts even when the tool
+  has none."
   [path]
   (or (fs/directory? path) (= path (cmd-dir))))
 
@@ -112,7 +130,7 @@
        (sort-by first)))
 
 (defn resolve-cmd
-  "Walk words down cmd/ as far as they go. Returns {:path :words :args}:
+  "Walk words down the commands dir as far as they go. Returns {:path :words :args}:
   :path is the command file, or the deepest group dir if no command matched.
   :words are the ones consumed and :args the rest."
   [argv]
@@ -130,7 +148,7 @@
 ;; ---------------------------------------------------------------- mounts
 
 (defn mount-info
-  "Read a mount, cmd/<name>.edn:
+  "Read a mount, script/<name>.edn:
 
     {:repo \"git@github.com:acme/app.git\"  ; or \"acme/app\", cloned with gh
      :tool \"app\"   ; optional: bin/<tool> in the checkout, default <name>
@@ -167,26 +185,26 @@
 (defn tasks
   "Public tasks in this tool's bb.edn, as a sorted map of name to task map.
   Like `bb tasks`, it leaves out names starting with - and :private ones.
-  Tasks shadowed by a cmd/ file or group aren't included."
+  Tasks shadowed by a script/ file or group aren't included."
   []
   (into (sorted-map)
         (for [[k v] (:tasks (config))
               :when (symbol? k)
               :let  [n (str k), m (if (map? v) v {:task v})]
               :when (not (or (str/starts-with? n "-") (:private m)))
-              :when (seq (:args (resolve-cmd [n])))     ; not shadowed by cmd/
+              :when (seq (:args (resolve-cmd [n])))     ; not shadowed by script/
               ]
           [n m])))
 
 (defn- task-of
   "The task a resolve-words result points at: words left over at the top
-  of cmd/ whose first one names a task."
+  of the commands dir whose first one names a task."
   [{:keys [path words args]}]
   (when (and (empty? words) (seq args) (= path (cmd-dir)))
     (when (contains? (tasks) (first args)) (first args))))
 
 (defn builtins
-  "Built-in commands (lib/bbsub/builtin) not shadowed by cmd/ or a task, as
+  "Built-in commands (lib/bbsub/builtin) not shadowed by script/ or a task, as
   a sorted map of name to file. Hidden ones (_name) are included."
   []
   (let [ts (tasks)]
@@ -198,7 +216,7 @@
             [n f]))))
 
 (defn resolve-words
-  "Like resolve-cmd, and when nothing in cmd/ matches the first word, a
+  "Like resolve-cmd, and when nothing in script/ matches the first word, a
   built-in of that name (unless a task has it). Tasks are found by task-of."
   [argv]
   (let [{:keys [path words args] :as r} (resolve-cmd argv)]
@@ -438,7 +456,7 @@
 ;; ---------------------------------------------------------------- other tools
 
 (defn find-tool
-  "bin/<name> of a tool: this one, a mount cmd/<name>.edn (cloned on
+  "bin/<name> of a tool: this one, a mount script/<name>.edn (cloned on
   demand), a checkout <workspace>/<name>, or <name> on PATH."
   [name]
   (let [mount (fs/path (cmd-dir) (str name ".edn"))
@@ -447,7 +465,7 @@
           (fs/exists? mount)   (ensure-cloned! (mount-info mount))
           (fs/exists? sib)     sib
           (fs/which name)      (fs/which name)
-          :else (die (str "can't find the " name " tool: no cmd/" name ".edn, no " sib ", not on PATH")))))
+          :else (die (str "can't find the " name " tool: no " (cmd-dir-name) name ".edn, no " sib ", not on PATH")))))
 
 (defn call
   "Run a command of another tool (or of this one, by its own name) as a

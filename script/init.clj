@@ -4,7 +4,7 @@
 ;; Writes bin/<name>, a copy of bbsub's launcher pinned to the current bbsub
 ;; release. That is the whole tool: the framework and the built-in commands
 ;; (help, new, shell, upgrade, vendor ...) are fetched once and cached.
-;; Commands go in cmd/ (`<name> new <command>`); bb.edn tasks work as they are.
+;; Commands go in script/ (`<name> new <command>`); bb.edn tasks work as they are.
 ;;
 ;; dir defaults to ./<name>. A new dir gets a README and `git init`. An
 ;; existing dir, such as a project repo, only gets bin/<name>; nothing there
@@ -34,11 +34,11 @@
 (defn readme [n {:keys [version repo]}]
   (str "# " n "
 
-A command-line tool built with [bbsub](" repo "): every file in `cmd/` is a
+A command-line tool built with [bbsub](" repo "): every file in `script/` is a
 command, and the tasks in `bb.edn` are commands too.
 
     bin/" n "                     # list commands
-    bin/" n " new deploy          # add cmd/deploy.clj, then edit it
+    bin/" n " new deploy          # add script/deploy.clj, then edit it
     eval \"$(bin/" n " shell)\"     # PATH and tab completion (add to your shell rc)
 
 bin/" n " needs only a POSIX shell. It fetches babashka and bbsub " version "

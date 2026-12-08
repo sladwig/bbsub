@@ -1,6 +1,6 @@
 (ns bbsub.core-test
   "Framework tests. They build their own tools in temp dirs, running
-  against this checkout's lib/ (BBSUB_LIB), and never touch its cmd/.
+  against this checkout's lib/ (BBSUB_LIB), and never touch its script/.
   release-test builds real release archives and fetches them from disk.
   `bb test` or `bin/bbsub test` runs them."
   (:require [babashka.fs :as fs]
@@ -27,7 +27,7 @@
          lint     (println \"lint\")
          fail     {:task (System/exit 3)}
          new      {:doc \"Task named like a built-in\" :task (println \"TASK NEW\")}
-         clash    {:doc \"shadowed by cmd/clash.clj\" :task (println \"TASK CLASH\")}
+         clash    {:doc \"shadowed by script/clash.clj\" :task (println \"TASK CLASH\")}
          -private (println \"private\")
          hidden   {:private true :task (println \"hidden\")}}}")
 
@@ -35,13 +35,13 @@
 (use-fixtures :each
   (fn [t]
     (fs/with-temp-dir [root {}]
-      (write! root "cmd/a.clj" ";; Summary: Do a\n;; Usage: <x>\n;; Usage: --all\n;; Complete: one two\n;;\n;; Long help.\n;; Summary: not a header down here\n(println :a)\n")
-      (write! root "cmd/g/README.md" "# g\n\nGroup g.\n")
-      (write! root "cmd/g/b.clj" ";; Summary: Do b\n(println :b)\n")
-      (write! root "cmd/g/sh" "#!/bin/sh\n# Summary: Shell\n# Provide completions\necho sh\n" :exec? true)
-      (write! root "cmd/_hidden.clj" "(println :hidden)\n")
-      (write! root "cmd/notes.txt" "not a command\n")
-      (write! root "cmd/m.edn" ";; Summary: Mounted\n{:repo \"acme/m\" :tool \"mt\"}\n")
+      (write! root "script/a.clj" ";; Summary: Do a\n;; Usage: <x>\n;; Usage: --all\n;; Complete: one two\n;;\n;; Long help.\n;; Summary: not a header down here\n(println :a)\n")
+      (write! root "script/g/README.md" "# g\n\nGroup g.\n")
+      (write! root "script/g/b.clj" ";; Summary: Do b\n(println :b)\n")
+      (write! root "script/g/sh" "#!/bin/sh\n# Summary: Shell\n# Provide completions\necho sh\n" :exec? true)
+      (write! root "script/_hidden.clj" "(println :hidden)\n")
+      (write! root "script/notes.txt" "not a command\n")
+      (write! root "script/m.edn" ";; Summary: Mounted\n{:repo \"acme/m\" :tool \"mt\"}\n")
       (sub/init! {:root root :tool "t"})
       (binding [*root* root] (t)))))
 
@@ -51,16 +51,16 @@
 
 (deftest resolve-words-test
   (let [r #(-> (sub/resolve-words %) (update :path (fn [p] (str (fs/relativize *root* p)))))]
-    (is (= {:path "cmd/a.clj" :words ["a"] :args ["1" "2"]} (r ["a" "1" "2"])))
-    (is (= {:path "cmd/g/b.clj" :words ["g" "b"] :args []} (r ["g" "b"])))
-    (is (= {:path "cmd/g/sh" :words ["g" "sh"] :args ["x"]} (r ["g" "sh" "x"])))
-    (is (= {:path "cmd/g" :words ["g"] :args ["nope"]} (r ["g" "nope"])) "stops at the deepest group")
-    (is (= {:path "cmd/_hidden.clj" :words ["_hidden"] :args []} (r ["_hidden"])) "hidden still runs")
-    (is (= {:path "cmd/m.edn" :words ["m"] :args ["x" "y"]} (r ["m" "x" "y"])) "a mount takes everything after it")
-    (testing "never escapes cmd/"
-      (is (= "cmd" (:path (r ["../cmd" "a"]))))
-      (is (= "cmd" (:path (r ["g/b"]))))
-      (is (= "cmd" (:path (r ["--help"])))))))
+    (is (= {:path "script/a.clj" :words ["a"] :args ["1" "2"]} (r ["a" "1" "2"])))
+    (is (= {:path "script/g/b.clj" :words ["g" "b"] :args []} (r ["g" "b"])))
+    (is (= {:path "script/g/sh" :words ["g" "sh"] :args ["x"]} (r ["g" "sh" "x"])))
+    (is (= {:path "script/g" :words ["g"] :args ["nope"]} (r ["g" "nope"])) "stops at the deepest group")
+    (is (= {:path "script/_hidden.clj" :words ["_hidden"] :args []} (r ["_hidden"])) "hidden still runs")
+    (is (= {:path "script/m.edn" :words ["m"] :args ["x" "y"]} (r ["m" "x" "y"])) "a mount takes everything after it")
+    (testing "never escapes script/"
+      (is (= "script" (:path (r ["../script" "a"]))))
+      (is (= "script" (:path (r ["g/b"]))))
+      (is (= "script" (:path (r ["--help"])))))))
 
 (deftest doc-test
   (let [d (sub/doc (fs/path (sub/cmd-dir) "a.clj"))]
@@ -70,6 +70,14 @@
     (is (= "Long help.\nSummary: not a header down here" (:help d)) "headers only count in the first paragraph"))
   (is (:dynamic? (sub/doc (fs/path (sub/cmd-dir) "g" "sh"))))
   (is (= "Group g." (sub/summary (fs/path (sub/cmd-dir) "g")))))
+
+(deftest commands-dir-test
+  (is (= (fs/path *root* "script") (sub/cmd-dir)) "script/ by default")
+  (write! *root* "tools/x.clj" "(println :x)\n")
+  (write! *root* "bb.edn" "{:bbsub/commands \"tools\"}")
+  (is (= (fs/path *root* "tools") (sub/cmd-dir)) ":bbsub/commands in bb.edn")
+  (is (= ["x"] (map first (sub/entries (sub/cmd-dir)))))
+  (is (= "tools/x.clj" (str (fs/relativize *root* (:path (sub/resolve-words ["x"])))))))
 
 (deftest workspace-and-mount-test
   (is (= (fs/parent *root*) (sub/workspace)) "default: the folder holding the tool")
@@ -118,17 +126,17 @@
 (deftest end-to-end-test
   (fs/with-temp-dir [dir {}]
     (let [t (tool! dir)]
-      (testing "a tool with no cmd/ lists the built-ins"
+      (testing "a tool with no script/ lists the built-ins"
         (let [out (:out (t))]
           (is (str/includes? out "no commands yet"))
           (is (str/includes? out "Built-in: commands  help  new  shell  upgrade  vendor"))))
       (testing "new writes a working command, group README included"
         (is (zero? (:exit (t "new" "db" "backup"))))
-        (is (fs/exists? (fs/path dir "cmd/db/README.md")))
+        (is (fs/exists? (fs/path dir "script/db/README.md")))
         (is (= "db backup [x] {:dry-run true}" (:out (t "db" "backup" "x" "--dry-run")))))
       (testing "new --sh writes an executable that sees BBSUB_ROOT"
         (t "new" "db" "dump" "--sh")
-        (spit (str (fs/path dir "cmd/db/dump")) "#!/bin/sh\necho \"$BBSUB_TOOL $BBSUB_ROOT $*\"\n")
+        (spit (str (fs/path dir "script/db/dump")) "#!/bin/sh\necho \"$BBSUB_TOOL $BBSUB_ROOT $*\"\n")
         (is (= (str "t " (fs/real-path dir) " 1") (:out (t "db" "dump" "1")))))
       (testing "new refuses to overwrite"
         (is (= 1 (:exit (t "new" "db" "backup")))))
@@ -143,16 +151,16 @@
         (let [r (t "db" "bakup")]
           (is (= 1 (:exit r)))
           (is (str/includes? (:err r) "Did you mean: t db backup"))))
-      (testing "a cmd/ file replaces a built-in"
-        (write! dir "cmd/shell.clj" "(println \"my shell\")\n")
+      (testing "a script/ file replaces a built-in"
+        (write! dir "script/shell.clj" "(println \"my shell\")\n")
         (is (= "my shell" (:out (t "shell")))))
       (testing "shell setup names the tool"
-        (fs/delete (fs/path dir "cmd/shell.clj"))
+        (fs/delete (fs/path dir "script/shell.clj"))
         (is (str/includes? (:out (t "shell" "zsh")) "compdef _t t"))))))
 
 (deftest init-test
   ;; only bbsub itself has `init`
-  (when (fs/exists? (fs/path repo "cmd" "init.clj"))
+  (when (fs/exists? (fs/path repo "script" "init.clj"))
     (fs/with-temp-dir [dir {}]
       (let [bbsub (fs/path repo "bin" "bbsub")
             init  (fn [& args] (apply p/sh {:dir (str dir) :extra-env dev-env} (str bbsub) "init" args))
@@ -163,13 +171,13 @@
           (is (fs/executable? (fs/path ops "bin" "ops")))
           (is (fs/exists? (fs/path ops "README.md")))
           (is (fs/exists? (fs/path ops ".git")))
-          (is (not-any? #(fs/exists? (fs/path ops %)) ["cmd" "LICENSE" "install.sh" "bb.edn" "test"]))
+          (is (not-any? #(fs/exists? (fs/path ops %)) ["script" "LICENSE" "install.sh" "bb.edn" "test"]))
           (is (str/starts-with? (:out ((runner (fs/path ops "bin" "ops")))) "Usage: ops <command>")))
         (testing "--repo adds an installer that clones the tool and runs its setup"
           (let [seed (fs/path dir "seed")]
             (init "seed" "--repo" "https://github.com/acme/seed")
             (is (str/includes? (slurp (str (fs/path seed "install.sh"))) "repo=${INSTALL_REPO:-https://github.com/acme/seed}"))
-            (write! seed "cmd/setup.clj" "(println \"seed setup ran\")\n")
+            (write! seed "script/setup.clj" "(println \"seed setup ran\")\n")
             (commit! seed)
             (let [r (p/sh {:dir (str dir) :in "" :extra-env (assoc dev-env "INSTALL_REPO" (str seed))}
                           "sh" (str (fs/path seed "install.sh")) "copy")]
@@ -184,7 +192,7 @@
               (is (zero? (:exit r)) (:err r)))
             (is (= project-bb-edn (slurp (str (fs/path proj "bb.edn")))))
             (is (= "# proj\n" (slurp (str (fs/path proj "README.md")))))
-            (is (not (fs/exists? (fs/path proj "cmd"))))
+            (is (not (fs/exists? (fs/path proj "script"))))
             (is (str/includes? (:out ((runner (fs/path proj "bin" "proj")) "dev")) "dev in"))
             (testing "and running it again is harmless"
               (is (zero? (:exit (init "proj" "proj")))))))
@@ -195,7 +203,7 @@
 (deftest release-test
   ;; builds real release archives with `release --build-only` and lets a
   ;; one-file tool fetch them from disk, without BBSUB_LIB
-  (when (fs/exists? (fs/path repo "cmd" "release.clj"))
+  (when (fs/exists? (fs/path repo "script" "release.clj"))
     (fs/with-temp-dir [dir {}]
       (let [bbsub (str (fs/path repo "bin" "bbsub"))
             dist  (fs/path dir "dist")
@@ -242,7 +250,7 @@
   (fs/with-temp-dir [dir {}]
     (let [t   (tool! dir)
           f   (fs/path dir "made")
-          cmd (fn [body] (write! dir "cmd/s.clj"
+          cmd (fn [body] (write! dir "script/s.clj"
                                  (str "(require '[bbsub.steps :as steps] '[babashka.fs :as fs])\n" body)))]
       (cmd (str "(steps/run! [{:name \"make\" :done? #(fs/exists? \"" f "\") :run! #(spit \"" f "\" \"x\")}
                               {:name \"skip\" :when (constantly false) :run! #(throw (ex-info \"no\" {}))}
@@ -278,8 +286,8 @@
           log  (fs/path dir "log")]
       (seed "new" "app" "--mount" (str (fs/path src "app")))
       (app "new" "seed" "--mount" (str (fs/path src "seed")))
-      (write! src "seed/cmd/setup.clj" (str ";; Summary: Company setup\n(spit \"" log "\" \"seed setup\\n\" :append true)\n"))
-      (write! src "app/cmd/setup.clj" (str ";; Summary: App setup\n(require '[bbsub.core :as sub])\n(sub/call \"seed\" \"setup\")\n(spit \"" log "\" \"app setup\\n\" :append true)\n"))
+      (write! src "seed/script/setup.clj" (str ";; Summary: Company setup\n(spit \"" log "\" \"seed setup\\n\" :append true)\n"))
+      (write! src "app/script/setup.clj" (str ";; Summary: App setup\n(require '[bbsub.core :as sub])\n(sub/call \"seed\" \"setup\")\n(spit \"" log "\" \"app setup\\n\" :append true)\n"))
       (commit! (fs/path src "seed"))
       (commit! (fs/path src "app"))
       (p/shell {:dir (str dir) :out :string :err :string} "git" "clone" "-q" (str (fs/path src "app")) (str (fs/path ws "app")))
@@ -297,7 +305,7 @@
           (spit (str (fs/path ws "app" "bb.edn")) "{:tasks {dev {:doc \"Dev\" :task (println \"app dev\")}}}")
           (is (= "app dev" (:out (seed "app" "dev")))))
         (testing "a call loop is caught"
-          (spit (str (fs/path ws "seed" "cmd" "setup.clj"))
+          (spit (str (fs/path ws "seed" "script" "setup.clj"))
                 "(require '[bbsub.core :as sub])\n(sub/call \"app\" \"setup\")\n")
           (let [r (app "setup")]
             (is (= 1 (:exit r)))
@@ -307,7 +315,7 @@
   (fs/with-temp-dir [dir {}]
     (let [t (tool! dir)]
       (spit (str (fs/path dir "bb.edn")) project-bb-edn)
-      (write! dir "cmd/clash.clj" "(println \"CMD CLASH\")\n")
+      (write! dir "script/clash.clj" "(println \"CMD CLASH\")\n")
       (testing "public tasks are listed, private and shadowed ones aren't"
         (let [out (:out (t))]
           (is (str/includes? out "Tasks (bb.edn):"))
@@ -318,7 +326,7 @@
         (is (= "lint\ntests" (:out (t "test")))))
       (testing "its exit code comes through"
         (is (= 3 (:exit (t "fail")))))
-      (testing "cmd/ beats tasks, and tasks beat built-ins"
+      (testing "script/ beats tasks, and tasks beat built-ins"
         (is (= "CMD CLASH" (:out (t "clash"))))
         (is (= "TASK NEW" (:out (t "new" "x"))))
         (is (not (re-find #"Built-in:.* new " (:out (t))))))

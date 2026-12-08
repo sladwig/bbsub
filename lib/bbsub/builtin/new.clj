@@ -1,9 +1,10 @@
-;; Summary: Add a command: writes cmd/<group...>/<name>.clj from a template
+;; Summary: Add a command: writes script/<group...>/<name>.clj from a template
 ;; Usage: [group...] <name> [--sh]
 ;; Usage: [group...] <name> --mount <repo>
 ;; Provide completions
 ;;
-;; `new db backup` creates cmd/db/backup.clj, and the db group with a
+;; `new db backup` creates script/db/backup.clj (or under the dir set by
+;; :bbsub/commands in bb.edn), and the db group with a
 ;; README.md if it doesn't exist yet. `--sh` writes an executable bash script
 ;; instead. The command is live right away; edit the file it prints.
 ;;
