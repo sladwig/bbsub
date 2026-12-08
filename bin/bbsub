@@ -8,8 +8,8 @@
 # framework in ../lib/bbsub instead.
 set -e
 
-BBSUB_VERSION=0.3.0
-BBSUB_SHA256=0ce12cc831631b7129e0da19658120f73c605b423a4e8d7bd7ab284ab3d00438
+BBSUB_VERSION=0.3.1
+BBSUB_SHA256=5a849dd30138907513b84e7af7e84c3e3d88d5bdb05fb448fee4507f477e5b05
 BBSUB_REPO=https://github.com/sladwig/bbsub
 BB_VERSION=1.13.230   # used when bb is missing or older than BB_MIN
 BB_MIN=1.12.0
