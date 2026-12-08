@@ -1,6 +1,9 @@
 name: test
 on:
+  # branches only: a release pushes its commit and tag together, and testing
+  # the tag too would run the same commit twice (and queue for macOS runners)
   push:
+    branches: ['**']
   pull_request:
 
 jobs:
