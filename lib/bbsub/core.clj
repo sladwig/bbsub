@@ -7,13 +7,16 @@
   after <name> to another bbsub tool, cloning it into the workspace first.
 
   The public tasks of the tool's bb.edn are commands too, so a project's
-  existing `bb <task>` is also `<tool> <task>`. cmd/ wins on a name clash.
+  existing `bb <task>` is also `<tool> <task>`. Under both are the built-in
+  commands in lib/bbsub/builtin (help, new, shell, ...). On a name clash
+  cmd/ wins over tasks, and tasks win over built-ins.
 
   Commands can require this namespace for `root`, `tool`, `workspace`,
   `call`, `die` and `completing`."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]))
 
 ;; ---------------------------------------------------------------- context
@@ -28,6 +31,14 @@
 (defn root "The tool's checkout dir." [] (:root @ctx))
 (defn tool "The tool's name, which is the file name of bin/<tool>." [] (:tool @ctx))
 (defn cmd-dir [] (fs/path (root) "cmd"))
+
+(defn lib-dir
+  "Where the running framework lives: the tool's lib/bbsub if vendored,
+  else the cached release (or a bbsub checkout)."
+  []
+  (-> (io/resource "bbsub/core.clj") io/file fs/parent fs/absolutize))
+
+(defn builtin-dir [] (fs/path (lib-dir) "builtin"))
 
 (defn config
   "This tool's bb.edn, where bbsub reads :bbsub/workspace."
@@ -82,20 +93,25 @@
   [f]
   (and (fs/regular-file? f) (or (clj? f) (mount? f) (fs/executable? f))))
 
+(defn group?
+  "A group dir. The top, cmd/ itself, counts even when the tool has none."
+  [path]
+  (or (fs/directory? path) (= path (cmd-dir))))
+
 (defn- hidden? [f] (re-find #"^[._]" (fs/file-name f)))
 
 (defn entries
   "Visible commands and groups directly in dir, as sorted [name path] pairs.
   Names starting with _ or . are hidden but can still be run."
   [dir]
-  (->> (fs/list-dir dir)
+  (->> (when (fs/directory? dir) (fs/list-dir dir))
        (remove hidden?)
        (keep (fn [f]
                (cond (fs/directory? f) [(fs/file-name f) f]
                      (command-file? f) [(cond-> (fs/file-name f) (or (clj? f) (mount? f)) fs/strip-ext) f])))
        (sort-by first)))
 
-(defn resolve-words
+(defn resolve-cmd
   "Walk words down cmd/ as far as they go. Returns {:path :words :args}:
   :path is the command file, or the deepest group dir if no command matched.
   :words are the ones consumed and :args the rest."
@@ -158,7 +174,7 @@
               :when (symbol? k)
               :let  [n (str k), m (if (map? v) v {:task v})]
               :when (not (or (str/starts-with? n "-") (:private m)))
-              :when (seq (:args (resolve-words [n])))     ; not shadowed by cmd/
+              :when (seq (:args (resolve-cmd [n])))     ; not shadowed by cmd/
               ]
           [n m])))
 
@@ -168,6 +184,27 @@
   [{:keys [path words args]}]
   (when (and (empty? words) (seq args) (= path (cmd-dir)))
     (when (contains? (tasks) (first args)) (first args))))
+
+(defn builtins
+  "Built-in commands (lib/bbsub/builtin) not shadowed by cmd/ or a task, as
+  a sorted map of name to file. Hidden ones (_name) are included."
+  []
+  (let [ts (tasks)]
+    (into (sorted-map)
+          (for [f (fs/list-dir (builtin-dir))
+                :when (clj? f)
+                :let  [n (fs/strip-ext (fs/file-name f))]
+                :when (and (seq (:args (resolve-cmd [n]))) (not (contains? ts n)))]
+            [n f]))))
+
+(defn resolve-words
+  "Like resolve-cmd, and when nothing in cmd/ matches the first word, a
+  built-in of that name (unless a task has it). Tasks are found by task-of."
+  [argv]
+  (let [{:keys [path words args] :as r} (resolve-cmd argv)]
+    (if-let [f (and (empty? words) (seq args) (= path (cmd-dir)) (get (builtins) (first args)))]
+      {:path f :words [(first args)] :args (vec (rest args)) :builtin? true}
+      r)))
 
 (defn- bb-bin [] (or (System/getenv "BBSUB_BB_BIN") "bb"))
 
@@ -249,6 +286,8 @@
   (println)
   (let [es    (entries dir)
         width (apply max 8 (map (comp count first) es))]
+    (when (empty? es)
+      (println (str "  (no commands yet; '" (invocation ["new" "<name>"]) "' adds one)")))
     (doseq [[n path] es]
       (println (str "  " n (when (nested? path) " …")
                     (apply str (repeat (- (+ 3 width) (count n) (if (nested? path) 2 0)) " "))
@@ -259,6 +298,9 @@
       (println "Tasks (bb.edn):")
       (doseq [[n {:keys [doc]}] ts]
         (println (str "  " n (apply str (repeat (- (+ 3 width) (count n)) " ")) (or doc ""))))))
+  (when (= dir (cmd-dir))
+    (println)
+    (println (str "Built-in: " (str/join "  " (remove #(str/starts-with? % "_") (keys (builtins)))))))
   (println)
   (println (str "Run '" (invocation ["help"]) " <command>' for details.")))
 
@@ -271,7 +313,8 @@
     (when (seq help) (println) (println help))))
 
 (defn- unknown [dir words [w]]
-  (let [names   (concat (map first (entries dir)) (when (= dir (cmd-dir)) (keys (tasks))))
+  (let [names   (concat (map first (entries dir))
+                        (when (= dir (cmd-dir)) (concat (keys (tasks)) (keys (builtins)))))
         similar (filter #(or (str/starts-with? % (subs w 0 1)) (str/includes? % w)) names)]
     (binding [*out* *err*]
       (println (str (tool) ": no such command '" (str/join " " (conj words w)) "'"))
@@ -292,8 +335,8 @@
   [words]
   (let [{:keys [path words args] :as r} (resolve-words words)]
     (cond (task-of r)                           (print-task (task-of r))
-          (and (fs/directory? path) (seq args)) (unknown path words args)
-          (fs/directory? path)                  (print-group path words)
+          (and (group? path) (seq args)) (unknown path words args)
+          (group? path)                  (print-group path words)
           (mount? path)                         (mount-help path words args)
           :else                                 (print-command path words))))
 
@@ -306,7 +349,10 @@
   (if (clj? f)
     ;; each command gets a clean namespace, e.g. cmd.db.backup, so names
     ;; like `dir` or `doc` (referred into `user`) are free to use
-    (let [ns-sym (symbol (str "cmd." (-> (str (fs/relativize (cmd-dir) f))
+    (let [[base prefix] (if (str/starts-with? (str f) (str (builtin-dir)))
+                          [(builtin-dir) "bbsub.builtin."]
+                          [(cmd-dir) "cmd."])
+          ns-sym (symbol (str prefix (-> (str (fs/relativize base f))
                                          (str/replace #"\.clj$" "")
                                          (str/replace #"[/\\]" "."))))]
       (binding [*command-line-args* (seq args)
@@ -326,13 +372,15 @@
     (cond
       (task-of r) nil
 
-      (fs/directory? path)
+      (group? path)
       (when (empty? args)
-        (concat (map first (entries path)) (when (= path (cmd-dir)) (keys (tasks)))))
+        (concat (map first (entries path))
+                (when (= path (cmd-dir))
+                  (concat (keys (tasks)) (remove #(str/starts-with? % "_") (keys (builtins)))))))
 
       (mount? path)
       (let [{:keys [bin]} (mount-info path)]
-        (when (fs/exists? bin) (:out (apply p/sh (str bin) "completions" args))))
+        (when (fs/exists? bin) (:out (apply p/sh (str bin) "_completions" args))))
 
       (clj? path)
       (let [{:keys [complete dynamic?]} (doc path)]
@@ -361,6 +409,31 @@
     (run! println (f (vec (rest *command-line-args*))))
     (throw (ex-info "completed" {::completed true}))))
 
+
+;; ---------------------------------------------------------------- releases
+
+(defn pin
+  "Launcher text with BBSUB_VERSION and BBSUB_SHA256 set."
+  [launcher version sha256]
+  (-> launcher
+      (str/replace #"(?m)^BBSUB_VERSION=.*$" (str "BBSUB_VERSION=" version))
+      (str/replace #"(?m)^BBSUB_SHA256=.*$" (str "BBSUB_SHA256=" sha256))))
+
+(defn pins
+  "{:version :sha256 :repo} as pinned in a launcher's text."
+  [launcher]
+  (let [v #(second (re-find (re-pattern (str "(?m)^" % "=(.*)$")) launcher))]
+    {:version (v "BBSUB_VERSION") :sha256 (not-empty (v "BBSUB_SHA256")) :repo (v "BBSUB_REPO")}))
+
+(defn sha256-of [f]
+  (let [md (java.security.MessageDigest/getInstance "SHA-256")]
+    (.update md (fs/read-all-bytes f))
+    (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest md)))))
+
+(defn vendored?
+  "True when this tool keeps the framework in its own lib/bbsub."
+  []
+  (fs/exists? (fs/path (root) "lib" "bbsub" "boot.clj")))
 
 ;; ---------------------------------------------------------------- other tools
 
@@ -422,8 +495,8 @@
     (cond
       (and task (#{"-h" "--help"} (second args)))         (print-task task)
       task                                                (run-task task (rest args))
-      (and (fs/directory? path) (or help? (empty? args))) (print-group path words)
-      (fs/directory? path)                                (unknown path words args)
+      (and (group? path) (or help? (empty? args))) (print-group path words)
+      (group? path)                                (unknown path words args)
       (mount? path)                                       (apply p/exec (str (ensure-cloned! (mount-info path))) args)
       help?                                               (print-command path words)
       :else

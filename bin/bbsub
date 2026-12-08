@@ -1,12 +1,17 @@
 #!/bin/sh
-# The dispatcher. Don't edit it, rename it: the tool is named after this file.
-# Commands live in ../cmd and shared code in ../lib. See README.md.
+# bbsub launcher: https://github.com/sladwig/bbsub
 #
-# It runs on any machine with a POSIX shell. It uses the `bb` on PATH, or
-# downloads babashka $BB_VERSION once (checksum-verified) into $BBSUB_CACHE.
+# The tool is named after this file; rename it to rename the tool. Commands
+# live in ../cmd. Needs only a POSIX shell and curl or wget: babashka and the
+# bbsub framework are fetched once (checksum-verified) into $BBSUB_CACHE.
+# `<tool> upgrade` rewrites the pins below; `<tool> vendor` keeps the
+# framework in ../lib/bbsub instead.
 set -e
 
-BB_VERSION=1.13.230   # downloaded when bb is missing or older than BB_MIN
+BBSUB_VERSION=0.0.0
+BBSUB_SHA256=
+BBSUB_REPO=https://github.com/sladwig/bbsub
+BB_VERSION=1.13.230   # used when bb is missing or older than BB_MIN
 BB_MIN=1.12.0
 
 die() { echo "$(basename "$0"): $*" >&2; exit 1; }
@@ -24,7 +29,25 @@ cache=${BBSUB_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/bbsub}
 download() {
   if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$1"
   elif command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1"
-  else die "need curl or wget to download babashka"; fi
+  else die "need curl or wget to download $1"; fi
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then set -- $(sha256sum "$1")
+  else set -- $(shasum -a 256 "$1"); fi
+  echo "$1"
+}
+
+# fetch <url> <expected sha256> <dest dir>: download a .tar.gz, verify, unpack
+fetch() {
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  download "$1" "$tmp/archive"
+  [ "$(sha256 "$tmp/archive")" = "$2" ] || die "checksum mismatch for $1"
+  mkdir -p "$tmp/out" && tar -xzf "$tmp/archive" -C "$tmp/out"
+  mkdir -p "$(dirname "$3")"
+  rm -rf "$3" && mv "$tmp/out" "$3"
+  rm -rf "$tmp"
 }
 
 fetch_bb() {
@@ -39,35 +62,44 @@ fetch_bb() {
     *) die "no babashka download for $(uname -m); install bb: https://babashka.org" ;;
   esac
   [ $os = linux ] && arch=$arch-static          # static: runs on musl too
-  file=babashka-$BB_VERSION-$os-$arch.tar.gz
-  url=https://github.com/babashka/babashka/releases/download/v$BB_VERSION/$file
-  echo "$tool: fetching babashka $BB_VERSION into $cache (once)" >&2
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
-  download "$url" "$tmp/$file"
-  download "$url.sha256" "$tmp/sum"
-  if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$tmp/$file")
-  else got=$(shasum -a 256 "$tmp/$file"); fi
-  [ "${got%% *}" = "$(tr -d ' \n' < "$tmp/sum")" ] || die "checksum mismatch for $url"
-  tar -xzf "$tmp/$file" -C "$tmp"
-  mkdir -p "$cache/bb-$BB_VERSION"
-  mv "$tmp/bb" "$1"
+  url=https://github.com/babashka/babashka/releases/download/v$BB_VERSION/babashka-$BB_VERSION-$os-$arch.tar.gz
+  echo "$tool: fetching babashka $BB_VERSION (once)" >&2
+  sumfile=$(mktemp)
+  download "$url.sha256" "$sumfile"
+  sum=$(tr -d ' \n' < "$sumfile"); rm -f "$sumfile"
+  fetch "$url" "$sum" "$cache/bb-$BB_VERSION"
 }
 
+# babashka
 if [ -n "$BBSUB_BB" ]; then
   bb=$BBSUB_BB
 elif [ -z "$BBSUB_PINNED" ] && command -v bb >/dev/null 2>&1; then
-  bb=$(command -v bb)      # core.clj re-runs us with BBSUB_PINNED=1 if it's too old
+  bb=$(command -v bb)      # bbsub re-runs us with BBSUB_PINNED=1 if it's too old
 else
   bb=$cache/bb-$BB_VERSION/bb
-  [ -x "$bb" ] || fetch_bb "$bb"
+  [ -x "$bb" ] || fetch_bb
+fi
+
+# the framework
+if [ -n "$BBSUB_LIB" ]; then
+  lib=$BBSUB_LIB                                 # working on bbsub itself
+elif [ -f "$root/lib/bbsub/boot.clj" ]; then
+  lib=$root/lib                                  # vendored
+else
+  lib=$cache/bbsub-$BBSUB_VERSION/lib
+  if [ ! -f "$lib/bbsub/boot.clj" ]; then
+    [ -n "$BBSUB_SHA256" ] || die "no bbsub version pinned; run 'bbsub init' again or vendor lib/bbsub"
+    echo "$tool: fetching bbsub $BBSUB_VERSION (once)" >&2
+    dist=${BBSUB_DIST:-$BBSUB_REPO/releases/download/v$BBSUB_VERSION}
+    fetch "$dist/bbsub-$BBSUB_VERSION.tar.gz" "$BBSUB_SHA256" "$cache/bbsub-$BBSUB_VERSION"
+  fi
 fi
 
 export BBSUB_ROOT="$root" BBSUB_TOOL="$tool" BBSUB_SELF="$root/bin/$tool" \
-       BBSUB_MIN_BB="$BB_MIN" BBSUB_BB_BIN="$bb"
+       BBSUB_MIN_BB="$BB_MIN" BBSUB_BB_BIN="$bb" BBSUB_VERSION BBSUB_REPO
 # bb.edn is the tool's (or the project's): its :paths, :deps and :tasks apply.
 if [ -f "$root/bb.edn" ]; then
-  exec "$bb" --config "$root/bb.edn" "$root/lib/bbsub/boot.clj" "$@"
+  exec "$bb" --config "$root/bb.edn" "$lib/bbsub/boot.clj" "$@"
 else
-  exec "$bb" "$root/lib/bbsub/boot.clj" "$@"
+  exec "$bb" "$lib/bbsub/boot.clj" "$@"
 fi

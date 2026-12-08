@@ -1,74 +1,66 @@
 # bbsub
 
 Every file in `cmd/` is a command. This is a Babashka take on
-[basecamp/sub](https://github.com/basecamp/sub): the tool is one small
-dispatcher, and adding a file adds a command. Help and tab completion are
-read from each file's comment header.
+[basecamp/sub](https://github.com/basecamp/sub): adding a file adds a
+command, and help and tab completion are read from each file's comment
+header. The tasks in your `bb.edn` are commands too.
 
-bbsub is built with itself: everything below is a bbsub command, and
-`cmd/example/` shows the conventions.
+**A tool is one file in your repo:** `bin/<tool>`, a short sh launcher. On
+first run it fetches babashka (unless `bb` is already installed) and the
+bbsub release it pins, checks both against their sha256, and caches them in
+`~/.cache/bbsub`. It needs only `sh` and curl or wget, and runs on macOS and
+Linux, x86_64 and arm64.
 
-**Only `sh` and curl or wget are needed.** `bin/bbsub` uses the `bb` on your
-PATH. If there is none, or it's older than `BB_MIN`, it downloads the
-babashka version pinned in `bin/bbsub` once, checks its sha256, and caches it
-in `~/.cache/bbsub`. Works on macOS and Linux, x86_64 and arm64.
-
-## Three ways in
-
-```sh
-# 1. Straight to your own tool, without cloning anything yourself
-curl -fsSL https://raw.githubusercontent.com/sladwig/bbsub/main/install.sh | sh -s -- ops
-
-# 2. Clone it and make the clone yours (keeps bbsub's history, for pulling updates)
-git clone https://github.com/sladwig/bbsub ops && cd ops
-bin/bbsub init ops .
-
-# 3. Just play with it
-git clone https://github.com/sladwig/bbsub && cd bbsub
-bin/bbsub example greet Ada --shout
+```
+your-repo/
+  bin/app      ← the launcher: pins bb and bbsub versions
+  cmd/         ← your commands, if any (bb.edn tasks need none)
+  bb.edn       ← yours, unchanged
 ```
 
-**Already have a project?** `bbsub init app path/to/app` adds the tool to it
-without overwriting anything. Its `bb.edn` stays as it is, and its tasks
-become commands (see below).
+## Start
 
-`init` renames `bin/bbsub` to `bin/<name>`. It drops the examples, this
-README, `install.sh` and itself, and keeps the framework, the built-in
-commands, the tests and [CONVENTIONS.md](CONVENTIONS.md). Renaming
-`bin/bbsub` by hand also works, because the tool is named after that file.
+```sh
+# a new tool, without cloning anything
+curl -fsSL https://raw.githubusercontent.com/sladwig/bbsub/main/install.sh | sh -s -- ops
+
+# or from a clone, which also lets you try the examples
+git clone https://github.com/sladwig/bbsub && cd bbsub
+bin/bbsub example greet Ada --shout
+bin/bbsub init ops ~/src/ops               # a new tool
+bin/bbsub init app ~/src/app               # an existing project: adds only bin/app
+```
+
+Renaming the file renames the tool, and symlinking it into `~/bin` works.
 
 ## Using it
 
 ```sh
-bin/ops                        # list commands
-bin/ops new host ping          # writes cmd/host/ping.clj (+ cmd/host/README.md)
-bin/ops host ping web-1        # live right away; edit the file
-bin/ops help host ping         # help comes from the file's header
-eval "$(bin/ops shell)"        # PATH + tab completion (zsh, bash, fish), for your rc file
+app                        # list commands, bb tasks and built-ins
+app new host ping          # writes cmd/host/ping.clj (+ cmd/host/README.md)
+app host ping web-1        # live right away; edit the file
+app help host ping         # help comes from the file's header
+app dev --port 3000        # a bb task: `bb dev --port 3000` in the repo root
+eval "$(bin/app shell)"    # PATH + tab completion (zsh, bash, fish), for your rc file
 ```
 
-## bb tasks are commands too
+On a name clash `cmd/` beats tasks, and tasks beat built-ins. Private tasks
+(`-name`, `:private true`) stay hidden. Move a task into `cmd/` once it
+needs completion or longer help.
 
-The public tasks in the tool's `bb.edn` show up as commands, with no
-translating needed. In a project that already uses `bb dev`, `bb test` and
-so on:
-
-```sh
-app                  # lists cmd/ commands, then "Tasks (bb.edn)" with their :doc
-app dev --port 3000  # runs `bb dev --port 3000` in the project root, from any directory
-app help test        # the task's :doc and :depends
-seed app test        # through a mount, too
-```
-
-Tab completion covers them. Private tasks (`-name` or `:private true`) stay
-hidden, and if a `cmd/` file has the same name, the `cmd/` file wins. Move a
-task into `cmd/` once it needs more than `bb.edn` can give it, such as
-completion or longer help.
+| Built-in                  | What it does                                              |
+|---------------------------|-----------------------------------------------------------|
+| `help [command...]`       | Help for a group, command or task (also `<command> -h`)   |
+| `commands [--summary]`    | Everything, one per line, for scripts and fzf             |
+| `new ... <name>`          | Add a command (`--sh` for a script, `--mount <repo>` for another tool) |
+| `shell [zsh\|bash\|fish]` | Shell setup: PATH and completion                          |
+| `upgrade [version]`       | Move to another bbsub release (default: the latest)       |
+| `vendor [--remove]`       | Keep the framework in `lib/bbsub` instead of fetching it  |
 
 ## Tools that work together
 
 bbsub is meant for setups like a company tool (`seed`) plus one tool per
-project (`app`), all checked out side by side in a workspace folder:
+project (`app`), checked out side by side in a workspace folder:
 
 - **Mounts:** `seed new app --mount git@github.com:acme/app.git` writes
   `cmd/app.edn`. From then on, `seed app setup` runs `app setup`, cloning app
@@ -76,48 +68,46 @@ project (`app`), all checked out side by side in a workspace folder:
 - **Setup:** a tool's `setup` command is a list of idempotent steps
   (`bbsub.steps`). Stop it any time and run it again; finished steps are
   skipped. `setup --status` shows where things stand. See
-  `bbsub example setup`.
+  `bin/bbsub example setup`.
 - **Calls:** `app setup` can start with `(sub/call "seed" "setup")`. That
   clones seed if needed and runs the company-wide steps first. Loops are caught.
 - **Installers:** `bbsub init seed --repo git@github.com:acme/seed.git` gives
-  seed its own `install.sh`. That one-liner clones seed (or updates it) and
-  runs `seed setup`. For private repos it uses `gh` when that's logged in.
+  seed an `install.sh`. That one-liner clones seed (or updates it) and runs
+  `seed setup`. For private repos it uses `gh` when that's logged in.
 
 The details are in [CONVENTIONS.md](CONVENTIONS.md).
 
-## Built-in commands
+## Versions, offline, vendoring
 
-| Command                   | What it does                                              |
-|---------------------------|-----------------------------------------------------------|
-| `help [command...]`       | Help for a group or command (also `<command> -h`)         |
-| `commands [--summary]`    | Every command, one per line, for scripts and fzf          |
-| `new ... <name>`          | Add a command from a template (`--sh` for a shell script) |
-| `shell [zsh\|bash\|fish]` | Shell setup: PATH and completion                          |
-| `completions ...`         | Completion candidates; what the shell integration calls   |
-| `init <name> [dir\|.] [--repo <url>]` | Make your own tool, with its own install.sh (bbsub only, not copied) |
+`bin/<tool>` pins a bbsub release by version and sha256, so every machine
+runs the same framework code. `<tool> upgrade` repins it to a newer release;
+commit the changed launcher. To keep the framework in the repo instead,
+for offline machines or code review, run `<tool> vendor`. It copies the
+pinned release to `lib/bbsub`, and the launcher prefers that copy.
+`vendor --remove` goes back to fetching.
 
 ## How it works
 
-`bin/bbsub` is a POSIX sh shim. It finds or fetches bb, then runs
-`bb --config <root>/bb.edn lib/bbsub/boot.clj`. bb loads `:paths`, `:deps`
-and `:tasks` from the tool's bb.edn, wherever you run it from. `boot.clj`
-adds `lib/` to the classpath itself, so a project's bb.edn needs nothing for
-bbsub. `bbsub.core` walks the
-arguments down `cmd/` as far as they match a group or command. A `.clj`
-command is `load-file`d with the remaining args, and any other executable is
-exec'd. Symlinking `bin/<tool>` into `~/bin` works.
+`bin/<tool>` finds or fetches bb and the framework, then runs
+`bb --config <root>/bb.edn <framework>/bbsub/boot.clj`. bb loads `:paths`,
+`:deps` and `:tasks` from the tool's bb.edn, wherever you run it from.
+`bbsub.core` walks the arguments down `cmd/` as far as they match a group or
+command. A `.clj` command is `load-file`d in its own namespace with the
+remaining args, and any other executable is exec'd.
 
-The framework is [lib/bbsub/core.clj](lib/bbsub/core.clj) plus
-[lib/bbsub/steps.clj](lib/bbsub/steps.clj) for setups. `bb test` (or
-`bin/bbsub test`) runs the tests.
+This repo is bbsub's source and also a bbsub tool. Its `bin/bbsub` runs the
+working tree's `lib/`, and its own commands are `init`, `release` and the
+examples. `bin/bbsub test` runs the tests, and `bin/bbsub release <version>`
+publishes a release.
 
-bbsub is MIT licensed. Tools made with `init` carry the notice in
-`lib/bbsub/LICENSE`, next to the framework code, and stay under whatever
-license you choose for them.
-
-| Environment     | Effect                                                    |
-|-----------------|-----------------------------------------------------------|
-| `BBSUB_BB`      | Path of the bb to use; skips the lookup                   |
-| `BBSUB_CACHE`   | Where the downloaded bb goes (default `~/.cache/bbsub`)   |
+| Environment       | Effect                                                    |
+|-------------------|-----------------------------------------------------------|
+| `BBSUB_BB`        | Path of the bb to use; skips the lookup                   |
+| `BBSUB_CACHE`     | Where downloads go (default `~/.cache/bbsub`)             |
+| `BBSUB_LIB`       | Run on this framework dir instead (working on bbsub)      |
 | `BBSUB_WORKSPACE` | Folder for sibling tools (default: the one holding this tool) |
 | `BBSUB_REPO`, `BBSUB_REF` | Source for `install.sh` (default this repo, `main`) |
+
+MIT licensed. The license travels with the framework: a release, or a
+vendored `lib/bbsub`, includes it. Your tool keeps whatever license you give
+it.

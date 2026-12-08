@@ -7,20 +7,21 @@ in help and in completion.
 ## Layout
 
 ```
-bin/<tool>               sh shim: finds or fetches bb, runs bbsub.core. Rename it to
-                         rename the tool. Edit only BB_VERSION / BB_MIN.
+bin/<tool>               the launcher. It pins bb and bbsub, and the tool is named
+                         after it. Change it only with `<tool> upgrade`.
 cmd/                     one file per command
 cmd/<group>/             a directory is a group: `<tool> <group> <command>`
 cmd/<group>/README.md    the group's summary (first plain line) and help
-(bb.edn :tasks)          public bb tasks are commands too; cmd/ wins on a clash
 cmd/<name>.edn           a mount: another bbsub tool, as `<tool> <name> ...`
 cmd/setup.clj            if present: idempotent setup, run by install.sh
 lib/<tool>/              your shared code: (require '[<tool>.something])
-lib/bbsub/               the framework: boot.clj, core.clj, steps.clj, templates/, LICENSE
-bb.edn                   :paths, :deps, :tasks and :bbsub/workspace; bbsub itself needs nothing in it
-install.sh               curl one-liner: clone (or update) this tool, run its setup
-test/                    tests
+lib/bbsub/               only if vendored (`<tool> vendor`); otherwise cached
+bb.edn                   :paths, :deps, :tasks, :bbsub/workspace; bbsub needs nothing here
+install.sh               optional: curl one-liner that clones this tool and runs setup
 ```
+
+A name resolves in this order: `cmd/`, then bb.edn tasks, then the built-ins
+(help, commands, new, shell, upgrade, vendor).
 
 ## Commands
 
@@ -37,10 +38,13 @@ test/                    tests
   plumbing that other commands or scripts call.
 - `<tool> new [group...] <name> [--sh | --mount <repo>]` writes a command from
   a template.
+- A `cmd/` file named like a built-in (e.g. `cmd/setup.clj`, `cmd/shell.clj`)
+  replaces it.
 
 ## bb tasks
 
-Every public task in bb.edn (not `-name`, not `:private`) is a command:
+Every public task in bb.edn (not `-name`, not `:private`) is a command, and
+it beats a built-in of the same name:
 `<tool> <task> args...` runs `bb <task> args...` in the tool's root and exits
 with the task's exit code. The task's `:doc` is its summary and help. Keep
 simple things as tasks. When a task needs completion, longer help or a

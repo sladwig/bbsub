@@ -82,6 +82,7 @@ echo \"{cmd}: $*\"
         file (fs/path dir (str n (cond repo ".edn" sh? "" :else ".clj")))]
     (when (some fs/exists? [(fs/path dir n) (fs/path dir (str n ".clj")) (fs/path dir (str n ".edn"))])
       (sub/die (str "'" cmd "' already exists")))
+    (fs/create-dirs dir)
     (spit (str file) (-> (cond repo mount-template sh? sh-template :else clj-template)
                          (str/replace "{cmd}" cmd)
                          (str/replace "{tool}" n)

@@ -25,5 +25,7 @@
     (do (walk path words summary?)
         (when (= path (sub/cmd-dir))
           (doseq [[n {:keys [doc]}] (sub/tasks)]
-            (println (str n (when summary? (str "\t" (or doc ""))))))))
+            (println (str n (when summary? (str "\t" (or doc ""))))))
+          (doseq [[n f] (sub/builtins) :when (not (str/starts-with? n "_"))]
+            (println (str n (when summary? (str "\t" (sub/summary f))))))))
     (sub/die (str "'" (str/join " " words) "' is a command, not a group"))))

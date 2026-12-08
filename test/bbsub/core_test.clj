@@ -1,7 +1,8 @@
 (ns bbsub.core-test
-  "Framework tests. They build their own command trees in temp dirs and
-  don't touch this tool's cmd/, so they keep passing in tools made by
-  `bbsub init`."
+  "Framework tests. They build their own tools in temp dirs, running
+  against this checkout's lib/ (BBSUB_LIB), and never touch its cmd/.
+  release-test builds real release archives and fetches them from disk.
+  `bb test` or `bin/bbsub test` runs them."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [bbsub.core :as sub]
@@ -25,7 +26,8 @@
          test     {:doc \"Project tests\" :depends [lint] :task (println \"tests\")}
          lint     (println \"lint\")
          fail     {:task (System/exit 3)}
-         new      {:doc \"shadowed by cmd/new.clj\" :task (println \"TASK NEW\")}
+         new      {:doc \"Task named like a built-in\" :task (println \"TASK NEW\")}
+         clash    {:doc \"shadowed by cmd/clash.clj\" :task (println \"TASK CLASH\")}
          -private (println \"private\")
          hidden   {:private true :task (println \"hidden\")}}}")
 
@@ -80,7 +82,7 @@
   (is (= (fs/normalize (fs/path *root* ".." "ws")) (sub/workspace)) "bb.edn :bbsub/workspace, relative to the tool"))
 
 (deftest complete-test
-  (is (= ["a" "g" "m"] (sub/complete [])))
+  (is (= ["a" "g" "m" "commands" "help" "new" "shell" "upgrade" "vendor"] (sub/complete [])) "commands, then built-ins")
   (is (= ["b" "sh"] (sub/complete ["g"])))
   (is (= ["one" "two"] (sub/complete ["a"])))
   (is (nil? (sub/complete ["g" "b"])) "no opinion: the shell completes files")
@@ -90,21 +92,23 @@
 
 ;; ---------------------------------------------------------------- end to end
 
+(def ^:private dev-env
+  "Run tools on this checkout's framework, not a fetched release."
+  {"BBSUB_LIB" (str (fs/path repo "lib"))})
+
+(defn- runner [bin & {:keys [env]}]
+  (fn [& args]
+    (let [r (apply p/sh {:dir "/" :extra-env (merge dev-env env)} (str bin) args)]
+      (assoc r :out (str/trim (:out r))))))
+
 (defn- tool!
-  "A copy of this tool's framework in dir, as bin/<name> (default t), with
-  only the built-in commands. Returns a fn that runs it."
+  "A new tool in dir: just bin/<name> (default t). Returns a fn that runs it."
   ([dir] (tool! dir "t"))
   ([dir name]
-   (doseq [x ["bin" "lib"]] (fs/copy-tree (fs/path repo x) (fs/path dir x)))
-   (fs/copy (fs/path repo "bb.edn") dir)
-   (fs/create-dirs (fs/path dir "cmd"))
-   (doseq [c ["help" "commands" "completions" "new" "shell"]]
-     (fs/copy (fs/path repo "cmd" (str c ".clj")) (fs/path dir "cmd")))
-   (let [[bin] (fs/list-dir (fs/path dir "bin"))]
-     (fs/move bin (fs/path dir "bin" name)))
-   (fn [& args]
-     (let [r (apply p/sh {:dir "/"} (str (fs/path dir "bin" name)) args)]
-       (assoc r :out (str/trim (:out r)))))))
+   (let [bin (fs/path dir "bin" name)]
+     (fs/create-dirs (fs/parent bin))
+     (fs/copy (fs/path repo "bin" "bbsub") bin)
+     (runner bin))))
 
 (defn- commit! [dir]
   (doseq [cmd [["git" "init" "-q" "-b" "main"] ["git" "add" "-A"]
@@ -114,6 +118,10 @@
 (deftest end-to-end-test
   (fs/with-temp-dir [dir {}]
     (let [t (tool! dir)]
+      (testing "a tool with no cmd/ lists the built-ins"
+        (let [out (:out (t))]
+          (is (str/includes? out "no commands yet"))
+          (is (str/includes? out "Built-in: commands  help  new  shell  upgrade  vendor"))))
       (testing "new writes a working command, group README included"
         (is (zero? (:exit (t "new" "db" "backup"))))
         (is (fs/exists? (fs/path dir "cmd/db/README.md")))
@@ -125,62 +133,117 @@
       (testing "new refuses to overwrite"
         (is (= 1 (:exit (t "new" "db" "backup")))))
       (testing "completion"
-        (is (= "backup\ndump" (:out (t "completions" "db"))))
-        (is (= "backup\ndump" (:out (t "completions" "help" "db"))) "help completes through itself")
-        (is (str/includes? (:out (t "completions")) "db")))
+        (is (= "backup\ndump" (:out (t "_completions" "db"))))
+        (is (= "backup\ndump" (:out (t "_completions" "help" "db"))) "help completes through itself")
+        (is (str/includes? (:out (t "_completions")) "db"))
+        (is (not (str/includes? (:out (t "_completions")) "_completions")) "hidden built-ins stay hidden"))
       (testing "help and errors"
         (is (str/starts-with? (:out (t "db" "backup" "--help")) "Usage: t db backup <thing> [--dry-run]"))
+        (is (str/starts-with? (:out (t "help" "new")) "Usage: t new"))
         (let [r (t "db" "bakup")]
           (is (= 1 (:exit r)))
           (is (str/includes? (:err r) "Did you mean: t db backup"))))
+      (testing "a cmd/ file replaces a built-in"
+        (write! dir "cmd/shell.clj" "(println \"my shell\")\n")
+        (is (= "my shell" (:out (t "shell")))))
       (testing "shell setup names the tool"
+        (fs/delete (fs/path dir "cmd/shell.clj"))
         (is (str/includes? (:out (t "shell" "zsh")) "compdef _t t"))))))
 
 (deftest init-test
-  ;; only bbsub itself has `init`; tools made with it skip this
+  ;; only bbsub itself has `init`
   (when (fs/exists? (fs/path repo "cmd" "init.clj"))
     (fs/with-temp-dir [dir {}]
-      (let [[bin] (fs/list-dir (fs/path repo "bin"))
-            r     (p/sh {:dir (str dir)} (str bin) "init" "ops")
+      (let [bbsub (fs/path repo "bin" "bbsub")
+            init  (fn [& args] (apply p/sh {:dir (str dir) :extra-env dev-env} (str bbsub) "init" args))
             ops   (fs/path dir "ops")]
-        (is (zero? (:exit r)) (:err r))
-        (is (fs/exists? (fs/path ops "bin" "ops")))
-        (is (not (fs/exists? (fs/path ops "cmd" "init.clj"))))
-        (is (not (fs/exists? (fs/path ops "cmd" "example"))))
-        (testing "the new tool's installer clones it and runs its setup"
-          (is (str/includes? (slurp (str (fs/path ops "install.sh"))) "repo=${INSTALL_REPO:-https://github.com/OWNER/ops}"))
-          (spit (str (fs/path ops "cmd" "setup.clj")) "(println \"ops setup ran\")\n")
-          (commit! ops)
-          (let [r (p/sh {:dir (str dir) :in "" :extra-env {"INSTALL_REPO" (str ops)}}
-                        "sh" (str (fs/path ops "install.sh")) "copy")]
-            (is (zero? (:exit r)) (:err r))
-            (is (str/includes? (:out r) "ops setup ran"))
-            (is (fs/exists? (fs/path dir "copy" "bin" "ops")))))
-        (is (fs/exists? (fs/path ops "lib" "bbsub" "LICENSE")))
-        (is (not (fs/exists? (fs/path ops "LICENSE"))) "bbsub's license stays with the framework")
-        (testing "init into an existing project adds files and changes none"
+        (testing "a new tool is bin/<name> and a README (plus lib/bbsub while bbsub has no release pinned)"
+          (let [r (init "ops")]
+            (is (zero? (:exit r)) (:err r)))
+          (is (fs/executable? (fs/path ops "bin" "ops")))
+          (is (fs/exists? (fs/path ops "README.md")))
+          (is (fs/exists? (fs/path ops ".git")))
+          (is (not-any? #(fs/exists? (fs/path ops %)) ["cmd" "LICENSE" "install.sh" "bb.edn" "test"]))
+          (is (str/starts-with? (:out ((runner (fs/path ops "bin" "ops")))) "Usage: ops <command>")))
+        (testing "--repo adds an installer that clones the tool and runs its setup"
+          (let [seed (fs/path dir "seed")]
+            (init "seed" "--repo" "https://github.com/acme/seed")
+            (is (str/includes? (slurp (str (fs/path seed "install.sh"))) "repo=${INSTALL_REPO:-https://github.com/acme/seed}"))
+            (write! seed "cmd/setup.clj" "(println \"seed setup ran\")\n")
+            (commit! seed)
+            (let [r (p/sh {:dir (str dir) :in "" :extra-env (assoc dev-env "INSTALL_REPO" (str seed))}
+                          "sh" (str (fs/path seed "install.sh")) "copy")]
+              (is (zero? (:exit r)) (:err r))
+              (is (str/includes? (:out r) "seed setup ran"))
+              (is (fs/exists? (fs/path dir "copy" "bin" "seed"))))))
+        (testing "init into an existing project adds bin/<name> and changes nothing"
           (let [proj (fs/path dir "proj")]
             (write! proj "bb.edn" project-bb-edn)
             (write! proj "README.md" "# proj\n")
-            (let [r (p/sh {:dir (str dir)} (str bin) "init" "proj" "proj")]
+            (let [r (init "proj" "proj")]
               (is (zero? (:exit r)) (:err r)))
             (is (= project-bb-edn (slurp (str (fs/path proj "bb.edn")))))
             (is (= "# proj\n" (slurp (str (fs/path proj "README.md")))))
-            (is (not (fs/exists? (fs/path proj "test"))))
-            (is (fs/exists? (fs/path proj "cmd" "CONVENTIONS.md")))
-            (is (str/includes? (:out (p/sh (str (fs/path proj "bin" "proj")) "dev")) "dev in"))
+            (is (not (fs/exists? (fs/path proj "cmd"))))
+            (is (str/includes? (:out ((runner (fs/path proj "bin" "proj")) "dev")) "dev in"))
             (testing "and running it again is harmless"
-              (is (zero? (:exit (p/sh {:dir (str dir)} (str bin) "init" "proj" "proj")))))))
+              (is (zero? (:exit (init "proj" "proj")))))))
         (testing "a symlinked tool keeps its name and finds its root"
           (fs/create-sym-link (fs/path dir "o") (fs/path ops "bin" "ops"))
-          (is (str/starts-with? (:out (p/sh (str (fs/path dir "o")))) "Usage: ops <command>")))))))
+          (is (str/starts-with? (:out ((runner (fs/path dir "o")))) "Usage: ops <command>")))))))
+
+(deftest release-test
+  ;; builds real release archives with `release --build-only` and lets a
+  ;; one-file tool fetch them from disk, without BBSUB_LIB
+  (when (fs/exists? (fs/path repo "cmd" "release.clj"))
+    (fs/with-temp-dir [dir {}]
+      (let [bbsub (str (fs/path repo "bin" "bbsub"))
+            dist  (fs/path dir "dist")
+            build (fn [v] (p/shell {:out :string :extra-env dev-env} bbsub "release" v "--build-only" "--out" (str dist))
+                    (str/trim (slurp (str (fs/path dist (str "bbsub-" v ".tar.gz.sha256"))))))
+            sum1  (build "9.0.0")
+            _     (build "9.0.1")
+            env   (-> (into {} (remove #(str/starts-with? (key %) "BBSUB_")) (System/getenv))
+                      (assoc "BBSUB_CACHE" (str (fs/path dir "cache"))
+                             "BBSUB_DIST" (str "file://" dist)))
+            mk    (fn [name version sum]
+                    (let [bin (fs/path dir name "bin" name)]
+                      (fs/create-dirs (fs/parent bin))
+                      (spit (str bin) (sub/pin (slurp bbsub) version sum))
+                      (fs/set-posix-file-permissions bin "rwxr-xr-x")
+                      (fn [& args] (let [r (apply p/sh {:dir "/" :env env} (str bin) args)]
+                                     (assoc r :out (str/trim (:out r)))))))
+            t     (mk "t" "9.0.0" sum1)]
+        (spit (str (fs/path dir "t" "bb.edn")) "{:tasks {dev {:doc \"Dev\" :task (println \"dev!\")}}}")
+        (testing "a tool that is only bin/<tool> fetches its pinned release once"
+          (let [r (t "dev")]
+            (is (= "dev!" (:out r)))
+            (is (str/includes? (:err r) "fetching bbsub 9.0.0")))
+          (is (fs/exists? (fs/path dir "cache" "bbsub-9.0.0" "lib" "bbsub" "core.clj")))
+          (is (not (str/includes? (:err (t "dev")) "fetching")) "cached the second time"))
+        (testing "a wrong checksum is refused and nothing is cached"
+          (fs/copy (fs/path dist "bbsub-9.0.0.tar.gz") (fs/path dist "bbsub-9.0.9.tar.gz"))
+          (let [r ((mk "bad" "9.0.9" "deadbeef"))]
+            (is (= 1 (:exit r)))
+            (is (str/includes? (:err r) "checksum mismatch")))
+          (is (not (fs/exists? (fs/path dir "cache" "bbsub-9.0.9")))))
+        (testing "upgrade repins bin/<tool>"
+          (is (zero? (:exit (t "upgrade" "9.0.1"))))
+          (is (= "9.0.1" (:version (sub/pins (slurp (str (fs/path dir "t" "bin" "t")))))))
+          (is (= "dev!" (:out (t "dev")))))
+        (testing "vendor keeps the framework in the repo; --remove goes back to fetching"
+          (is (zero? (:exit (t "vendor"))))
+          (is (fs/exists? (fs/path dir "t" "lib" "bbsub" "LICENSE")))
+          (is (= "dev!" (:out (t "dev"))))
+          (is (zero? (:exit (t "vendor" "--remove"))))
+          (is (not (fs/exists? (fs/path dir "t" "lib")))))))))
 
 (deftest steps-test
   (fs/with-temp-dir [dir {}]
     (let [t   (tool! dir)
           f   (fs/path dir "made")
-          cmd (fn [body] (spit (str (fs/path dir "cmd" "s.clj"))
-                               (str "(require '[bbsub.steps :as steps] '[babashka.fs :as fs])\n" body)))]
+          cmd (fn [body] (write! dir "cmd/s.clj"
+                                 (str "(require '[bbsub.steps :as steps] '[babashka.fs :as fs])\n" body)))]
       (cmd (str "(steps/run! [{:name \"make\" :done? #(fs/exists? \"" f "\") :run! #(spit \"" f "\" \"x\")}
                               {:name \"skip\" :when (constantly false) :run! #(throw (ex-info \"no\" {}))}
                               {:name \"manual\" :done? (constantly true) :run! (steps/manual \"do it\")}]
@@ -220,16 +283,14 @@
       (commit! (fs/path src "seed"))
       (commit! (fs/path src "app"))
       (p/shell {:dir (str dir) :out :string :err :string} "git" "clone" "-q" (str (fs/path src "app")) (str (fs/path ws "app")))
-      (let [app (fn [& args] (let [r (apply p/sh (str (fs/path ws "app" "bin" "app")) args)]
-                               (assoc r :out (str/trim (:out r)))))
-            seed (fn [& args] (let [r (apply p/sh (str (fs/path ws "seed" "bin" "seed")) args)]
-                                (assoc r :out (str/trim (:out r)))))]
+      (let [app  (runner (fs/path ws "app" "bin" "app"))
+            seed (runner (fs/path ws "seed" "bin" "seed"))]
         (testing "app setup clones seed next to it and runs seed setup first"
           (is (zero? (:exit (app "setup"))))
           (is (fs/exists? (fs/path ws "seed" "bin" "seed")))
           (is (= "seed setup\napp setup\n" (slurp (str log)))))
         (testing "the mount works the other way round, with help and completion"
-          (is (str/includes? (:out (seed "completions" "app")) "setup"))
+          (is (str/includes? (:out (seed "_completions" "app")) "setup"))
           (is (str/includes? (:out (seed "help" "app" "setup")) "App setup"))
           (is (zero? (:exit (seed "app" "setup")))))
         (testing "a mounted tool's bb tasks work through the mount"
@@ -246,6 +307,7 @@
   (fs/with-temp-dir [dir {}]
     (let [t (tool! dir)]
       (spit (str (fs/path dir "bb.edn")) project-bb-edn)
+      (write! dir "cmd/clash.clj" "(println \"CMD CLASH\")\n")
       (testing "public tasks are listed, private and shadowed ones aren't"
         (let [out (:out (t))]
           (is (str/includes? out "Tasks (bb.edn):"))
@@ -256,11 +318,13 @@
         (is (= "lint\ntests" (:out (t "test")))))
       (testing "its exit code comes through"
         (is (= 3 (:exit (t "fail")))))
-      (testing "cmd/ wins on a name clash"
-        (is (not (str/includes? (:out (t "new" "x")) "TASK NEW"))))
+      (testing "cmd/ beats tasks, and tasks beat built-ins"
+        (is (= "CMD CLASH" (:out (t "clash"))))
+        (is (= "TASK NEW" (:out (t "new" "x"))))
+        (is (not (re-find #"Built-in:.* new " (:out (t))))))
       (testing "help, -h, completion, commands, did-you-mean"
         (is (str/includes? (:out (t "help" "test")) "Project tests"))
         (is (str/includes? (:out (t "test" "-h")) "after: lint"))
-        (is (str/includes? (:out (t "completions")) "dev"))
+        (is (str/includes? (:out (t "_completions")) "dev"))
         (is (str/includes? (:out (t "commands")) "lint"))
         (is (str/includes? (:err (t "tset")) "Did you mean: t test"))))))
