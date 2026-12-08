@@ -1,7 +1,7 @@
 name: test
 on:
   # branches only: a release pushes its commit and tag together, and testing
-  # the tag too would run the same commit twice (and queue for macOS runners)
+  # the tag too would run the same commit twice
   push:
     branches: ['**']
   pull_request:
@@ -11,11 +11,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macos-26-intel rather than macos-latest: GitHub's arm64 macOS pool is
+        # short on capacity, and its jobs get cancelled after waiting 15
+        # minutes for a runner. Intel also covers the x86_64 bb download.
+        os: [ubuntu-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       # no bb on the runner: the launcher fetches it, which is tested too
+      - run: bin/bbsub test
+
+  macos-arm64:
+    # Apple Silicon, best effort: when GitHub has no arm64 runner to give,
+    # this doesn't fail the run
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
       - run: bin/bbsub test
 
   windows:
