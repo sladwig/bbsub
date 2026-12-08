@@ -43,6 +43,26 @@ bin/ops help host ping         # help comes from the file's header
 eval "$(bin/ops shell)"        # PATH + tab completion (zsh, bash, fish), for your rc file
 ```
 
+## Tools that work together
+
+bbsub is meant for setups like a company tool (`seed`) plus one tool per
+project (`app`), all checked out side by side in a workspace folder:
+
+- **Mounts:** `seed new app --mount git@github.com:acme/app.git` writes
+  `cmd/app.edn`. From then on, `seed app setup` runs `app setup`, cloning app
+  next to seed on first use.
+- **Setup:** a tool's `setup` command is a list of idempotent steps
+  (`bbsub.steps`). Stop it any time and run it again; finished steps are
+  skipped. `setup --status` shows where things stand. See
+  `bbsub example setup`.
+- **Calls:** `app setup` can start with `(sub/call "seed" "setup")`. That
+  clones seed if needed and runs the company-wide steps first. Loops are caught.
+- **Installers:** `bbsub init seed --repo git@github.com:acme/seed.git` gives
+  seed its own `install.sh`. That one-liner clones seed (or updates it) and
+  runs `seed setup`. For private repos it uses `gh` when that's logged in.
+
+The details are in [CONVENTIONS.md](CONVENTIONS.md).
+
 ## Built-in commands
 
 | Command                   | What it does                                              |
@@ -52,7 +72,7 @@ eval "$(bin/ops shell)"        # PATH + tab completion (zsh, bash, fish), for yo
 | `new ... <name>`          | Add a command from a template (`--sh` for a shell script) |
 | `shell [zsh\|bash\|fish]` | Shell setup: PATH and completion                          |
 | `completions ...`         | Completion candidates; what the shell integration calls   |
-| `init <name> [dir\|.]`    | Make your own tool (bbsub only, not copied)               |
+| `init <name> [dir\|.] [--repo <url>]` | Make your own tool, with its own install.sh (bbsub only, not copied) |
 
 ## How it works
 
@@ -63,11 +83,13 @@ arguments down `cmd/` as far as they match a group or command. A `.clj`
 command is `load-file`d with the remaining args, and any other executable is
 exec'd. Symlinking `bin/<tool>` into `~/bin` works.
 
-The framework is [lib/bbsub/core.clj](lib/bbsub/core.clj), about 250 lines.
-`bb test` runs the tests.
+The framework is [lib/bbsub/core.clj](lib/bbsub/core.clj) plus
+[lib/bbsub/steps.clj](lib/bbsub/steps.clj) for setups. `bb test` runs the
+tests.
 
 | Environment     | Effect                                                    |
 |-----------------|-----------------------------------------------------------|
 | `BBSUB_BB`      | Path of the bb to use; skips the lookup                   |
 | `BBSUB_CACHE`   | Where the downloaded bb goes (default `~/.cache/bbsub`)   |
+| `BBSUB_WORKSPACE` | Folder for sibling tools (default: the one holding this tool) |
 | `BBSUB_REPO`, `BBSUB_REF` | Source for `install.sh` (default this repo, `main`) |

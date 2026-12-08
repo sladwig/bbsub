@@ -1,10 +1,15 @@
 ;; Summary: Add a command: writes cmd/<group...>/<name>.clj from a template
 ;; Usage: [group...] <name> [--sh]
+;; Usage: [group...] <name> --mount <repo>
 ;; Provide completions
 ;;
 ;; `new db backup` creates cmd/db/backup.clj, and the db group with a
 ;; README.md if it doesn't exist yet. `--sh` writes an executable bash script
 ;; instead. The command is live right away; edit the file it prints.
+;;
+;; `new app --mount git@github.com:acme/app.git` mounts another bbsub tool:
+;; `<tool> app ...` then runs `app ...`, cloning the repo into the workspace
+;; on first use. `<repo>` can also be `owner/name`, cloned with gh.
 (require '[bbsub.core :as sub]
          '[babashka.fs :as fs]
          '[clojure.string :as str])
@@ -13,7 +18,7 @@
  (fn [args]
    (let [{:keys [path args]} (sub/resolve-words args)]
      (when (and (fs/directory? path) (empty? args))
-       (concat (for [[n p] (sub/entries path) :when (fs/directory? p)] n) ["--sh"])))))
+       (concat (for [[n p] (sub/entries path) :when (fs/directory? p)] n) ["--sh" "--mount"])))))
 
 (def clj-template
   ";; Summary: TODO what `{cmd}` does, in one line
@@ -40,10 +45,20 @@ set -euo pipefail
 echo \"{cmd}: $*\"
 ")
 
+;; a mount is an .edn file; its comment header works like any command's
+(def mount-template
+  ";; Summary: TODO what the {tool} tool is for
+{:repo \"{repo}\"}
+")
+
 (defn rel [f] (str (fs/relativize (sub/root) f)))
 
-(let [sh?   (some #{"--sh"} *command-line-args*)
-      words (vec (remove #{"--sh"} *command-line-args*))
+(let [argv  (vec *command-line-args*)
+      sh?   (some #{"--sh"} argv)
+      mi    (.indexOf argv "--mount")
+      repo  (when (>= mi 0)
+              (or (get argv (inc mi)) (sub/die "--mount needs a repo, e.g. git@github.com:acme/app.git")))
+      words (vec (remove #{"--sh" "--mount" repo} argv))
       cmd   (str/join " " words)]
   (when (empty? words)
     (sub/die (str "usage: " (sub/invocation ["new"]) " [group...] <name> [--sh]")))
@@ -54,7 +69,7 @@ echo \"{cmd}: $*\"
   (loop [dir (sub/cmd-dir), done [], [w & more] (butlast words)]
     (when w
       (let [d (fs/path dir w), done (conj done w)]
-        (when (or (sub/command-file? d) (fs/exists? (fs/path dir (str w ".clj"))))
+        (when (or (sub/command-file? d) (some #(fs/exists? (fs/path dir (str w %))) [".clj" ".edn"]))
           (sub/die (str "'" (str/join " " done) "' is a command, not a group")))
         (when-not (fs/exists? d)
           (fs/create-dirs d)
@@ -64,10 +79,13 @@ echo \"{cmd}: $*\"
         (recur d done more))))
   (let [dir  (apply fs/path (sub/cmd-dir) (butlast words))
         n    (last words)
-        file (fs/path dir (str n (when-not sh? ".clj")))]
-    (when (some fs/exists? [(fs/path dir n) (fs/path dir (str n ".clj"))])
+        file (fs/path dir (str n (cond repo ".edn" sh? "" :else ".clj")))]
+    (when (some fs/exists? [(fs/path dir n) (fs/path dir (str n ".clj")) (fs/path dir (str n ".edn"))])
       (sub/die (str "'" cmd "' already exists")))
-    (spit (str file) (str/replace (if sh? sh-template clj-template) "{cmd}" cmd))
+    (spit (str file) (-> (cond repo mount-template sh? sh-template :else clj-template)
+                         (str/replace "{cmd}" cmd)
+                         (str/replace "{tool}" n)
+                         (str/replace "{repo}" (str repo))))
     (when sh? (fs/set-posix-file-permissions file "rwxr-xr-x"))
     (println "created" (rel file))
-    (println "try:   " (sub/invocation words) (if sh? "hi" "hi --dry-run"))))
+    (println "try:   " (sub/invocation words) (cond repo "" sh? "hi" :else "hi --dry-run"))))

@@ -12,9 +12,12 @@ bin/<tool>               sh shim: finds or fetches bb, runs bbsub.core. Rename i
 cmd/                     one file per command
 cmd/<group>/             a directory is a group: `<tool> <group> <command>`
 cmd/<group>/README.md    the group's summary (first plain line) and help
+cmd/<name>.edn           a mount: another bbsub tool, as `<tool> <name> ...`
+cmd/setup.clj            if present: idempotent setup, run by install.sh
 lib/<tool>/              your shared code: (require '[<tool>.something])
-lib/bbsub/               the framework (core.clj)
-bb.edn                   :deps for your commands, plus repo tasks (`bb test`)
+lib/bbsub/               the framework: core.clj, steps.clj, templates/
+bb.edn                   :deps for your commands, :bbsub/workspace, repo tasks (`bb test`)
+install.sh               curl one-liner: clone (or update) this tool, run its setup
 test/                    tests
 ```
 
@@ -24,11 +27,15 @@ test/                    tests
   and can require anything in `lib/`. Its arguments are in `*command-line-args*`.
 - **An executable `name`**, with no extension, in any language, runs as its own
   process. It gets `$BBSUB_ROOT` (the tool's dir) and `$BBSUB_TOOL` (its name).
+- **`name.edn`** mounts another bbsub tool (see below).
+- Each `.clj` command loads into its own namespace (`cmd.db.backup`), so any
+  name is free to use.
 - **Names** are lowercase-with-dashes. Group by noun and name the command by
   verb: `db backup`, `host ping`, not `backup-db`.
 - **`_name`** is hidden from listings and completion but still runs. Use it for
   plumbing that other commands or scripts call.
-- `bbsub new [group...] <name> [--sh]` writes a command from a template.
+- `<tool> new [group...] <name> [--sh | --mount <repo>]` writes a command from
+  a template.
 
 ## The header
 
@@ -66,3 +73,59 @@ If a command offers no completion candidates, the shell completes file names.
   `load-file` each other.
 - Third-party deps go in `bb.edn` `:deps`. The dispatcher loads them from any
   working directory.
+
+## Several tools: workspace, mounts, call
+
+Tools that belong together, such as a company tool and one tool per project,
+live side by side in a **workspace** folder:
+
+```
+~/acme/            the workspace
+  seed/            company tool: bin/seed
+  app/             project tool: bin/app
+```
+
+By default the workspace is the folder that holds the tool. Set it with
+`:bbsub/workspace "~/acme"` in bb.edn, or with `$BBSUB_WORKSPACE`.
+
+**A mount** makes another tool a command. `cmd/app.edn`:
+
+```clojure
+;; Summary: The app: our product
+{:repo "git@github.com:acme/app.git"}   ; or "acme/app", cloned with gh
+```
+
+`seed app setup` then runs `app setup`. If `~/acme/app` isn't there yet, it
+is cloned first. Help and completion pass through to the mounted tool. Mounts
+can point both ways: app can mount seed too.
+
+**`(sub/call "seed" "setup")`** runs another tool's command from code. It looks
+the tool up in this order: a mount of that name, `<workspace>/<name>`, then
+PATH. Failures throw, and so does a loop such as app setup → seed setup →
+app setup.
+
+## Setup
+
+A tool's `setup` command makes this machine ready to work. Write it with
+`bbsub.steps` so it can be stopped and run again at any time:
+
+```clojure
+(require '[bbsub.core :as sub] '[bbsub.steps :as steps])
+
+(steps/run!
+ [{:name "company setup" :run! #(sub/call "seed" "setup")}   ; idempotent itself
+  {:name  "gh is logged in"
+   :done? #(steps/ok? "gh" "auth" "status")
+   :run!  #(steps/sh "gh" "auth" "login")}
+  {:name  "node deps"
+   :done? #(fs/exists? (fs/path (sub/root) "node_modules"))
+   :run!  #(steps/sh {:dir (str (sub/root))} "npm" "ci")}]
+ *command-line-args*)
+```
+
+- `:done?` checks the real state, such as a file, a login or a version, not a
+  marker file. A step without `:done?` runs every time.
+- `(steps/manual "instructions")` is the `:run!` for things a person has to do.
+- `<tool> setup --status` shows what's done and changes nothing.
+- `install.sh` runs `setup` after cloning, so a new machine needs only the
+  curl one-liner.

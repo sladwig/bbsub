@@ -3,10 +3,14 @@
   under cmd/, which is run with the remaining args. Help and shell
   completion are read from the comment header of that file.
 
-  Commands can require this namespace for `root`, `tool`, `die` and
-  `completing`."
+  A command can also be a mount, cmd/<name>.edn, which hands everything
+  after <name> to another bbsub tool, cloning it into the workspace first.
+
+  Commands can require this namespace for `root`, `tool`, `workspace`,
+  `call`, `die` and `completing`."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [clojure.edn :as edn]
             [clojure.string :as str]))
 
 ;; ---------------------------------------------------------------- context
@@ -22,26 +26,58 @@
 (defn tool "The tool's name, which is the file name of bin/<tool>." [] (:tool @ctx))
 (defn cmd-dir [] (fs/path (root) "cmd"))
 
+(defn config
+  "This tool's bb.edn, where bbsub reads :bbsub/workspace."
+  []
+  (let [f (fs/path (root) "bb.edn")]
+    (when (fs/exists? f)
+      (binding [*read-eval* false] (read-string (slurp (str f)))))))
+
+(defn- under-root [path]
+  (let [p (fs/expand-home path)]
+    (fs/normalize (if (fs/absolute? p) p (fs/path (root) p)))))
+
+(defn workspace
+  "The folder this tool and its sibling tools are cloned into. From
+  $BBSUB_WORKSPACE, else :bbsub/workspace in bb.edn (relative to the
+  tool), else the folder that holds this tool's checkout."
+  []
+  (if-let [ws (or (System/getenv "BBSUB_WORKSPACE") (:bbsub/workspace (config)))]
+    (under-root ws)
+    (fs/parent (root))))
+
 (defn invocation
   "\"tool w1 w2\", as the user would type it."
   [words]
   (str/join " " (cons (tool) words)))
 
+(defn this-command
+  "The running command as typed, e.g. \"app setup\"."
+  []
+  (invocation (:words @ctx)))
+
+(defn info
+  "Print \"tool: msg\" to stderr."
+  [msg]
+  (binding [*out* *err*] (println (str (tool) ": " msg))))
+
 (defn die
   "Print msg to stderr and exit with code (default 1)."
   ([msg] (die msg 1))
   ([msg code]
-   (binding [*out* *err*] (println (str (tool) ": " msg)))
+   (info msg)
    (System/exit code)))
 
 ;; ---------------------------------------------------------------- the tree
 
 (defn clj? [f] (= "clj" (fs/extension f)))
+(defn mount? [f] (= "edn" (fs/extension f)))
 
 (defn command-file?
-  "Commands are .clj files (run inside bb) or executables (run as-is)."
+  "Commands are .clj files (run inside bb), .edn mounts of other tools, or
+  executables (run as-is)."
   [f]
-  (and (fs/regular-file? f) (or (clj? f) (fs/executable? f))))
+  (and (fs/regular-file? f) (or (clj? f) (mount? f) (fs/executable? f))))
 
 (defn- hidden? [f] (re-find #"^[._]" (fs/file-name f)))
 
@@ -53,7 +89,7 @@
        (remove hidden?)
        (keep (fn [f]
                (cond (fs/directory? f) [(fs/file-name f) f]
-                     (command-file? f) [(cond-> (fs/file-name f) (clj? f) fs/strip-ext) f])))
+                     (command-file? f) [(cond-> (fs/file-name f) (or (clj? f) (mount? f)) fs/strip-ext) f])))
        (sort-by first)))
 
 (defn resolve-words
@@ -65,11 +101,47 @@
     (let [stop {:path dir :words used :args (vec ws)}]
       (if (or (nil? w) (re-find #"^[.-]|[/\\]" w))
         stop
-        (let [d (fs/path dir w), c (fs/path dir (str w ".clj"))]
-          (cond (fs/directory? d)    (recur d (conj used w) more)
-                (command-file? c)    {:path c :words (conj used w) :args (vec more)}
-                (command-file? d)    {:path d :words (conj used w) :args (vec more)}
-                :else                stop))))))
+        (let [d (fs/path dir w)
+              hit (some #(when (command-file? %) %)
+                        [(fs/path dir (str w ".clj")) (fs/path dir (str w ".edn")) d])]
+          (cond (fs/directory? d) (recur d (conj used w) more)
+                hit               {:path hit :words (conj used w) :args (vec more)}
+                :else             stop))))))
+
+;; ---------------------------------------------------------------- mounts
+
+(defn mount-info
+  "Read a mount, cmd/<name>.edn:
+
+    {:repo \"git@github.com:acme/app.git\"  ; or \"acme/app\", cloned with gh
+     :tool \"app\"   ; optional: bin/<tool> in the checkout, default <name>
+     :dir  \"app\"}  ; optional: checkout dir, relative to the workspace, default :tool"
+  [f]
+  (let [m    (edn/read-string (slurp (str f)))
+        tool (:tool m (fs/strip-ext (fs/file-name f)))
+        dir  (let [d (fs/expand-home (:dir m tool))]
+               (fs/normalize (if (fs/absolute? d) d (fs/path (workspace) d))))]
+    (assoc m :tool tool :dir dir :bin (fs/path dir "bin" tool))))
+
+(defn- clone! [repo dir]
+  (fs/create-dirs (fs/parent dir))
+  (if (re-matches #"[\w.-]+/[\w.-]+" repo)
+    (p/shell "gh" "repo" "clone" repo (str dir))
+    (p/shell "git" "clone" repo (str dir))))
+
+(defn ensure-cloned!
+  "The mounted tool's bin/<tool>, cloning its repo into the workspace first
+  if it isn't there."
+  [{:keys [repo dir bin tool]}]
+  (when-not (fs/exists? bin)
+    (when (fs/exists? dir)
+      (die (str dir " exists but has no bin/" tool)))
+    (when-not repo
+      (die (str tool " isn't at " dir " and its mount has no :repo to clone")))
+    (info (str "cloning " tool " into " dir))
+    (clone! repo dir))
+  bin)
+
 
 ;; ---------------------------------------------------------------- docs
 
@@ -116,10 +188,13 @@
                        str/trim)}))))
 
 (defn summary [path]
-  (if (fs/directory? path)
-    (or (:summary (group-doc path))
-        (str "(" (count (entries path)) " commands)"))
-    (or (:summary (doc path)) "")))
+  (cond (fs/directory? path) (or (:summary (group-doc path))
+                                 (str "(" (count (entries path)) " commands)"))
+        (mount? path)        (or (:summary (doc path))
+                                 (str "the " (:tool (mount-info path)) " tool"))
+        :else                (or (:summary (doc path)) "")))
+
+(defn- nested? [path] (or (fs/directory? path) (mount? path)))
 
 (defn print-group [dir words]
   (println (str "Usage: " (invocation words) " <command> [args...]"))
@@ -129,8 +204,8 @@
   (let [es    (entries dir)
         width (apply max 8 (map (comp count first) es))]
     (doseq [[n path] es]
-      (println (str "  " n (when (fs/directory? path) " …")
-                    (apply str (repeat (- (+ 3 width) (count n) (if (fs/directory? path) 2 0)) " "))
+      (println (str "  " n (when (nested? path) " …")
+                    (apply str (repeat (- (+ 3 width) (count n) (if (nested? path) 2 0)) " "))
                     (summary path)))))
   (println)
   (println (str "Run '" (invocation ["help"]) " <command>' for details.")))
@@ -153,12 +228,20 @@
       (println (str "Run '" (invocation words) "' to list commands.")))
     (System/exit 1)))
 
+(defn- mount-help [f words args]
+  (let [{:keys [bin dir]} (mount-info f)]
+    (if (fs/exists? bin)
+      (apply p/shell {:continue true} (str bin) "help" args)
+      (do (println (str (invocation words) ": " (summary f)))
+          (println (str "\nNot cloned yet. '" (invocation (conj words "...")) "' clones it into " dir "."))))))
+
 (defn help
   "Print help for the group or command named by words."
   [words]
   (let [{:keys [path words args]} (resolve-words words)]
     (cond (and (fs/directory? path) (seq args)) (unknown path words args)
           (fs/directory? path)                  (print-group path words)
+          (mount? path)                         (mount-help path words args)
           :else                                 (print-command path words))))
 
 ;; ---------------------------------------------------------------- running
@@ -168,8 +251,15 @@
   anything else is exec'd with BBSUB_ROOT and BBSUB_TOOL in its env."
   [f args]
   (if (clj? f)
-    (binding [*command-line-args* (seq args)]
-      (load-file (str f)))
+    ;; each command gets a clean namespace, e.g. cmd.db.backup, so names
+    ;; like `dir` or `doc` (referred into `user`) are free to use
+    (let [ns-sym (symbol (str "cmd." (-> (str (fs/relativize (cmd-dir) f))
+                                         (str/replace #"\.clj$" "")
+                                         (str/replace #"[/\\]" "."))))]
+      (binding [*command-line-args* (seq args)
+                *ns*                (create-ns ns-sym)]
+        (refer 'clojure.core)
+        (load-file (str f))))
     (apply p/exec {:extra-env {"BBSUB_ROOT" (str (root)) "BBSUB_TOOL" (tool)}}
            (str f) args)))
 
@@ -183,6 +273,10 @@
     (cond
       (fs/directory? path)
       (when (empty? args) (map first (entries path)))
+
+      (mount? path)
+      (let [{:keys [bin]} (mount-info path)]
+        (when (fs/exists? bin) (:out (apply p/sh (str bin) "completions" args))))
 
       (clj? path)
       (let [{:keys [complete dynamic?]} (doc path)]
@@ -212,6 +306,38 @@
     (throw (ex-info "completed" {::completed true}))))
 
 
+;; ---------------------------------------------------------------- other tools
+
+(defn find-tool
+  "bin/<name> of a tool: this one, a mount cmd/<name>.edn (cloned on
+  demand), a checkout <workspace>/<name>, or <name> on PATH."
+  [name]
+  (let [mount (fs/path (cmd-dir) (str name ".edn"))
+        sib   (fs/path (workspace) name "bin" name)]
+    (cond (= name (tool))      (fs/path (root) "bin" name)
+          (fs/exists? mount)   (ensure-cloned! (mount-info mount))
+          (fs/exists? sib)     sib
+          (fs/which name)      (fs/which name)
+          :else (die (str "can't find the " name " tool: no cmd/" name ".edn, no " sib ", not on PATH")))))
+
+(defn call
+  "Run a command of another tool (or of this one, by its own name) as a
+  child process with the terminal attached, e.g. (call \"seed\" \"setup\").
+  Throws if it fails, or if it would loop (app setup → seed setup → app
+  setup). Uncaught, that ends the command with the message; inside a
+  bbsub.steps step it fails the step."
+  [tool-name & argv]
+  (let [stack (vec (some-> (System/getenv "BBSUB_CALLS") not-empty (str/split #"\n")))
+        stack (cond-> stack (not= (peek stack) (this-command)) (conj (this-command)))
+        id    (str/join " " (cons tool-name argv))]
+    (when (some #{id} stack)
+      (throw (ex-info (str "call loop: " (str/join " → " (conj stack id))) {::fail true})))
+    (let [{:keys [exit]} (apply p/shell {:continue true
+                                         :extra-env {"BBSUB_CALLS" (str/join "\n" (conj stack id))}}
+                                (str (find-tool tool-name)) argv)]
+      (when-not (zero? exit)
+        (throw (ex-info (str "'" id "' failed (exit " exit ")") {::fail true}))))))
+
 ;; ---------------------------------------------------------------- main
 
 (defn- version< [a b]
@@ -235,15 +361,18 @@
   (init! opts)
   (let [{:keys [path words args]} (resolve-words argv)
         help? (#{"-h" "--help"} (first args))]
+    (swap! ctx assoc :words words)
     (cond
       (and (fs/directory? path) (or help? (empty? args))) (print-group path words)
       (fs/directory? path)                                (unknown path words args)
+      (mount? path)                                       (apply p/exec (str (ensure-cloned! (mount-info path))) args)
       help?                                               (print-command path words)
       :else
       (try (run path args)
            (catch clojure.lang.ExceptionInfo e
-             ;; `completing` ends a command early by throwing; that's not an error.
-             (when-not (::completed (ex-data e)) (throw e)))))))
+             (cond (::completed (ex-data e)) nil   ; `completing` stops a command early
+                   (::fail (ex-data e))      (die (ex-message e))
+                   :else                     (throw e)))))))
 
 (defn -main
   "Entry point; bin/<tool> runs `bb -m bbsub.core` with BBSUB_ROOT and BBSUB_TOOL set."
