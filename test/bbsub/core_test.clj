@@ -329,7 +329,40 @@
           (is (= 1 (:exit r)))
           (is (str/includes? (:out r) "✗ broken: install foo"))
           (is (str/includes? (:out r) "run 't s' again"))
-          (is (not (str/includes? (:out r) "NEVER"))))))))
+          (is (not (str/includes? (:out r) "NEVER")))))
+      (let [ask (fn [in] (p/sh {:dir "/" :in in :extra-env (assoc dev-env "BBSUB_INTERACTIVE" "1")}
+                               (str (fs/path dir "bin" "t")) "s"))
+            g   (fs/path dir "by-hand")]
+        (cmd (str "(steps/run! [{:name \"broken\" :done? #(fs/exists? \"" g "\")
+                                 :run! #(throw (ex-info \"no luck\" {})) :manual \"touch it\"}
+                                {:name \"after\" :run! #(println \"AFTER\")}])"))
+        (testing "a failing step shows the way by hand; without a terminal it stops as before"
+          (let [r (t "s")]
+            (is (= 1 (:exit r)))
+            (is (str/includes? (:out r) "✗ broken: no luck"))
+            (is (str/includes? (:out r) "by hand: touch it"))
+            (is (not (str/includes? (:out r) "AFTER")))))
+        (testing "at a terminal: [a] stops"
+          (let [r (ask "a\n")]
+            (is (= 1 (:exit r)))
+            (is (not (str/includes? (:out r) "AFTER")))))
+        (testing "[s] skips it, runs the rest, and exits 1 naming it"
+          (let [r (ask "s\n")]
+            (is (= 1 (:exit r)))
+            (is (str/includes? (:out r) "AFTER"))
+            (is (str/includes? (:out r) "1 of 2 steps skipped: broken"))))
+        (testing "[r] checks again: done by hand in the meantime, the run goes on"
+          (let [r (ask (str "x\n" "r\n"))]             ; unknown answer asks again; still broken
+            (is (= 1 (:exit r)) "end of input stops"))
+          (let [script (str "(babashka.fs/create-file \"" g "\")")]
+            ;; done by hand: the file appears between the failure and the answer
+            (cmd (str "(steps/run! [{:name \"broken\" :done? #(fs/exists? \"" g "\")
+                                     :run! #(do " script " (throw (ex-info \"no luck\" {})))}
+                                    {:name \"after\" :run! #(println \"AFTER\")}])"))
+            (let [r (ask "\n")]
+              (is (zero? (:exit r)) (:out r))
+              (is (str/includes? (:out r) "✓ broken"))
+              (is (str/includes? (:out r) "All 2 steps done.")))))))))
 
 (deftest mounts-and-call-test
   ;; seed and app mount each other; repos are local git dirs standing in for GitHub

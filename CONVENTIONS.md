@@ -146,6 +146,11 @@ A tool's `setup` command makes this machine ready to work. Write it with
 - `:done?` checks the real state, such as a file, a login or a version, not a
   marker file. A step without `:done?` runs every time.
 - `(steps/manual "instructions")` is the `:run!` for things a person has to do.
+- `:manual "how"` (or a fn returning it) is the way to do a step by hand. When
+  the step fails it is shown, and at a terminal the person chooses: done it by
+  hand and check again, skip it for now (the run exits 1 at the end, naming it),
+  or stop. Without a terminal the run stops at the first failure;
+  `BBSUB_INTERACTIVE=1`/`0` forces asking on or off.
 - `<tool> setup --status` shows what's done and changes nothing; `--check`
   does the same and exits 1 if anything is pending. Steps work in any command,
   not only setup: a `doctor` made of checks, a `db reset`, a `deploy`.
